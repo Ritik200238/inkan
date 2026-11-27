@@ -8,6 +8,9 @@ on:
     paths: ['contracts/midnight/**', '.github/workflows/contract.yml']
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     name: Compile, typecheck and test
@@ -24,16 +27,16 @@ jobs:
           cache: npm
           cache-dependency-path: contracts/midnight/inkan/package-lock.json
 
+      # Midnight's own setup action, pinned as in example-zkloan's CI. The token
+      # lifts the anonymous GitHub API limit that the shared runner IPs hit when
+      # the installer looks up compiler releases. Toolchain 0.31.1 provides the
+      # `pragma language_version 0.23` the contract declares.
       - name: Install the Compact toolchain
-        run: |
-          curl --proto '=https' --tlsv1.2 -LsSf \
-            https://github.com/midnightntwrk/compact/releases/download/compact-v0.5.1/compact-installer.sh | sh
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-
-      # The contract declares `pragma language_version 0.23`, which toolchain
-      # 0.31.1 provides. A bare `compact update` would move past it.
-      - name: Pin the compiler
-        run: compact update 0.31.1
+        uses: midnightntwrk/setup-compact-action@836895c8fffbbea6bd986af2b17e8941ff29d1f8
+        with:
+          compact-version: '0.31.1'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install dependencies
         run: npm ci
