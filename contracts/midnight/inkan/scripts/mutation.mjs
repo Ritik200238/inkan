@@ -26,33 +26,41 @@ const toWsl = (p) => p.replace(/^([A-Za-z]):/, (_, d) => `/mnt/${d.toLowerCase()
 const MUTANTS = [
   // ---- createInvoice
   { name: 'create: allow a seller to invoice themselves',
-    find: '  assert(disclose(sellerKey) != buyer, "inkan: seller and buyer must differ");\n', replace: '' },
+    find: '  assert(disclose(sellerKey) != buyer, "alpaca: seller and buyer must differ");\n', replace: '' },
   { name: 'create: allow a zero amount',
-    find: '  assert(terms.amount > 0, "inkan: amount must be positive");\n', replace: '' },
+    find: '  assert(terms.amount > 0, "alpaca: amount must be positive");\n', replace: '' },
   { name: 'create: drop the amount cap',
-    find: '  assert(terms.amount <= MAX_INVOICE_AMOUNT(), "inkan: amount exceeds the maximum");\n', replace: '' },
+    find: '  assert(terms.amount <= MAX_INVOICE_AMOUNT(), "alpaca: amount exceeds the maximum");\n', replace: '' },
   { name: 'create: let total differ from amount plus tax',
-    find: '  assert(terms.amount + terms.taxAmount == terms.totalAmount,\n         "inkan: total must equal amount plus tax");\n', replace: '' },
+    find: '  assert(terms.amount + terms.taxAmount == terms.totalAmount,\n         "alpaca: total must equal amount plus tax");\n', replace: '' },
   { name: 'create: allow a due date in the past',
-    find: '  assert(terms.dueDate >= now, "inkan: due date is in the past");\n', replace: '' },
+    find: '  assert(terms.dueDate >= now, "alpaca: due date is in the past");\n', replace: '' },
   { name: 'create: allow an invoice id to be reused',
-    find: '  assert(!invoiceRegistry.member(id), "inkan: invoice id already used");\n', replace: '' },
+    find: '  assert(!invoiceRegistry.member(id), "alpaca: invoice id already used");\n', replace: '' },
   { name: 'tax: skip the check on group A',
-    find: '    assert(taxGroupValid(terms.taxGroups.groupA), "inkan: tax group A is inconsistent");\n', replace: '' },
+    find: '    assert(taxGroupValid(a, STANDARD_RATE_BPS()), "alpaca: tax group A is inconsistent");\n', replace: '' },
   { name: 'tax: skip the check on group B',
-    find: '    assert(taxGroupValid(terms.taxGroups.groupB), "inkan: tax group B is inconsistent");\n', replace: '' },
-  { name: 'tax: skip the groups-sum-to-total check',
-    find: `    assert((terms.taxGroups.groupA.netSum + terms.taxGroups.groupA.taxSum) +
-           (terms.taxGroups.groupB.netSum + terms.taxGroups.groupB.taxSum) == terms.totalAmount,
-           "inkan: tax groups do not add up to the total");\n`, replace: '' },
+    find: '    assert(taxGroupValid(b, REDUCED_RATE_BPS()), "alpaca: tax group B is inconsistent");\n', replace: '' },
+  { name: 'tax: check group A against the reduced rate',
+    find: 'taxGroupValid(a, STANDARD_RATE_BPS())', replace: 'taxGroupValid(a, REDUCED_RATE_BPS())' },
+  { name: 'tax: check group B against the standard rate',
+    find: 'taxGroupValid(b, REDUCED_RATE_BPS())', replace: 'taxGroupValid(b, STANDARD_RATE_BPS())' },
+  { name: 'tax: skip the nets-sum-to-amount check',
+    find: `    assert(a.netSum + b.netSum == terms.amount,
+           "alpaca: tax group nets do not add up to the amount");\n`, replace: '' },
+  { name: 'tax: skip the taxes-sum-to-tax check',
+    find: `    assert(a.taxSum + b.taxSum == terms.taxAmount,
+           "alpaca: tax group taxes do not add up to the tax");\n`, replace: '' },
+  { name: 'tax: allow a qualified invoice with no tax group',
+    find: '    assert(a.rateBps != 0 || b.rateBps != 0, "alpaca: a qualified invoice needs a tax group");\n', replace: '' },
   { name: 'tax: accept any tax for a used rate slot',
-    find: ': (g.rateBps <= 10000 && g.taxSum * 10000 == g.netSum * g.rateBps);', replace: ': (g.rateBps <= 10000);' },
-  { name: 'tax: allow a rate above 100%',
-    find: ': (g.rateBps <= 10000 && g.taxSum * 10000 == g.netSum * g.rateBps);', replace: ': (g.taxSum * 10000 == g.netSum * g.rateBps);' },
+    find: ': (g.rateBps == rate && g.taxSum * 10000 == g.netSum * g.rateBps);', replace: ': (g.rateBps == rate);' },
+  { name: 'tax: accept any rate in a slot',
+    find: ': (g.rateBps == rate && g.taxSum * 10000 == g.netSum * g.rateBps);', replace: ': (g.taxSum * 10000 == g.netSum * g.rateBps);' },
   { name: 'tax: let an unused slot carry a value',
     find: '? (g.netSum == 0 && g.taxSum == 0)', replace: '? true' },
   { name: 'tax: validate the groups of an invoice that is not qualified',
-    find: '  if (terms.isJct) {\n    assert(taxGroupValid', replace: '  if (true) {\n    assert(taxGroupValid' },
+    find: '  if (terms.isJct) {\n    const a = terms.taxGroups.groupA;', replace: '  if (true) {\n    const a = terms.taxGroups.groupA;' },
   { name: 'rules: record R1 as always true',
     find: 'const r1 = terms.taxAmount * 10000 == terms.amount * terms.taxRateBps;', replace: 'const r1 = true;' },
   { name: 'rules: record R3 as always true',
@@ -62,6 +70,10 @@ const MUTANTS = [
   { name: 'commitments: stop salting the tax tag',
     find: 'return persistentCommit<TaxGroups>(groups, deriveFieldSalt(nonce, tagFieldTaxTag()));',
     replace: 'return persistentCommit<TaxGroups>(groups, default<Bytes<32>>);' },
+  { name: 'commitments: stop salting the registration digest',
+    find: '    deriveFieldSalt(nonce, tagJct())\n', replace: '    default<Bytes<32>>\n' },
+  { name: 'rules: stop salting the rule digest',
+    find: '], deriveFieldSalt(nonce, tagRules()));', replace: '], default<Bytes<32>>);' },
   { name: 'commitments: salt every field with the nonce itself',
     find: 'return commitFieldWithSalt(tag, value, deriveFieldSalt(nonce, tag));',
     replace: 'return commitFieldWithSalt(tag, value, nonce);' },
@@ -75,21 +87,21 @@ const MUTANTS = [
 
   // ---- payInvoiceShielded
   { name: 'pay: let anyone pay',
-    find: '  assert(disclose(callerKey()) == parties.buyerKey, "inkan: caller is not the buyer");\n', replace: '' },
+    find: '  assert(disclose(callerKey()) == parties.buyerKey, "alpaca: caller is not the buyer");\n', replace: '' },
   { name: 'pay: let a paid invoice be paid again',
-    find: '  assert(invoiceStatus.lookup(id) == InvoiceStatus.pending, "inkan: invoice is not open for payment");\n', replace: '' },
+    find: '  assert(invoiceStatus.lookup(id) == InvoiceStatus.pending, "alpaca: invoice is not open for payment");\n', replace: '' },
   { name: 'pay: believe whatever terms the payer claims',
-    find: '  assert(computeInvoiceHash(frame, nonce) == invoiceRegistry.lookup(id),\n         "inkan: terms do not open the recorded commitment");\n', replace: '' },
+    find: '  assert(computeInvoiceHash(frame, nonce) == invoiceRegistry.lookup(id),\n         "alpaca: terms do not open the recorded commitment");\n', replace: '' },
   { name: 'pay: accept the wrong amount',
-    find: '  assert(coin.value == terms.totalAmount, "inkan: payment does not equal the invoice total");\n', replace: '' },
+    find: '  assert(coin.value == terms.totalAmount, "alpaca: payment does not equal the invoice total");\n', replace: '' },
   { name: 'pay: accept the wrong token',
-    find: '  assert(coin.color == nativeToken(), "inkan: payment is not in the native token");\n', replace: '' },
+    find: '  assert(coin.color == nativeToken(), "alpaca: payment is not in the native token");\n', replace: '' },
   { name: 'pay: accept any recipient',
-    find: '  assert(disclose(sellerPayout).bytes == terms.sellerPayout,\n         "inkan: payment is not addressed to the seller on this invoice");\n', replace: '' },
+    find: '  assert(disclose(sellerPayout).bytes == terms.sellerPayout,\n         "alpaca: payment is not addressed to the seller on this invoice");\n', replace: '' },
   { name: 'pay: accept payment after the due date',
-    find: '  assert(at <= terms.dueDate, "inkan: invoice is past its due date");\n', replace: '' },
+    find: '  assert(at <= terms.dueDate, "alpaca: invoice is past its due date");\n', replace: '' },
   { name: 'pay: accept an invoice in the other currency',
-    find: '  assert(terms.currencyFlag == CurrencyFlag.credits, "inkan: invoice is not payable in the native token");\n', replace: '' },
+    find: '  assert(terms.currencyFlag == CurrencyFlag.credits, "alpaca: invoice is not payable in the native token");\n', replace: '' },
   { name: 'pay: keep the coin instead of forwarding it',
     find: `  sendImmediateShielded(
     disclose(coin),
@@ -106,10 +118,10 @@ const MUTANTS = [
 
   // ---- cancelInvoice
   { name: 'cancel: let anyone cancel',
-    find: '  assert(disclose(callerKey()) == parties.sellerKey, "inkan: caller is not the seller");\n\n  invoiceStatus.insert(id, InvoiceStatus.cancelled);',
+    find: '  assert(disclose(callerKey()) == parties.sellerKey, "alpaca: caller is not the seller");\n\n  invoiceStatus.insert(id, InvoiceStatus.cancelled);',
     replace: '  invoiceStatus.insert(id, InvoiceStatus.cancelled);' },
   { name: 'cancel: let a paid invoice be cancelled',
-    find: '  assert(invoiceStatus.lookup(id) == InvoiceStatus.pending, "inkan: only a pending invoice can be cancelled");\n', replace: '' },
+    find: '  assert(invoiceStatus.lookup(id) == InvoiceStatus.pending, "alpaca: only a pending invoice can be cancelled");\n', replace: '' },
   { name: 'cancel: leave the audit counter alone',
     find: '  dropAuditCounter(parties.sellerKey);\n', replace: '' },
   { name: 'cancel: let the audit counter underflow',
@@ -124,14 +136,14 @@ const MUTANTS = [
 
   // ---- setAuditAuthorization
   { name: 'audit: let anyone authorise an auditor',
-    find: '  const parties = invoiceParties.lookup(id);\n  assert(disclose(callerKey()) == parties.sellerKey, "inkan: caller is not the seller");\n\n  assert(disclose(auditKeyHash)',
+    find: '  const parties = invoiceParties.lookup(id);\n  assert(disclose(callerKey()) == parties.sellerKey, "alpaca: caller is not the seller");\n\n  assert(disclose(auditKeyHash)',
     replace: '  const parties = invoiceParties.lookup(id);\n\n  assert(disclose(auditKeyHash)' },
   { name: 'audit: allow an authorization that discloses nothing',
-    find: '  assert(anyScope(disclose(scopes)), "inkan: authorization must disclose at least one field");\n', replace: '' },
+    find: '  assert(anyScope(disclose(scopes)), "alpaca: authorization must disclose at least one field");\n', replace: '' },
   { name: 'audit: allow a zero audit key hash',
-    find: '  assert(disclose(auditKeyHash) != default<Bytes<32>>, "inkan: audit key hash must be set");\n', replace: '' },
+    find: '  assert(disclose(auditKeyHash) != default<Bytes<32>>, "alpaca: audit key hash must be set");\n', replace: '' },
   { name: 'audit: allow an expiry already in the past',
-    find: '  assert(blockTimeLt(disclose(expiresAt)), "inkan: authorization must expire in the future");\n', replace: '' },
+    find: '  assert(blockTimeLt(disclose(expiresAt)), "alpaca: authorization must expire in the future");\n', replace: '' },
   { name: 'audit: forget to record the authorization',
     find: `  auditAuthorization.insert(id, AuditAuthorization {
     auditKeyHash: disclose(auditKeyHash),
@@ -142,9 +154,9 @@ const MUTANTS = [
 
   // ---- time
   { name: 'time: let a caller claim a time in the future',
-    find: '  assert(blockTimeGte(t), "inkan: timestamp is in the future");\n', replace: '' },
+    find: '  assert(blockTimeGte(t), "alpaca: timestamp is in the future");\n', replace: '' },
   { name: 'time: drop the bound on how stale a claim may be',
-    find: '  assert(!blockTimeGt((t + TIMESTAMP_WINDOW()) as Uint<64>),\n         "inkan: timestamp is too far in the past");\n', replace: '' },
+    find: '  assert(!blockTimeGt((t + TIMESTAMP_WINDOW()) as Uint<64>),\n         "alpaca: timestamp is too far in the past");\n', replace: '' },
   { name: 'time: widen the window to a year',
     find: 'export circuit TIMESTAMP_WINDOW(): Uint<64> { return 3600; }', replace: 'export circuit TIMESTAMP_WINDOW(): Uint<64> { return 31536000; }' },
 
@@ -158,9 +170,13 @@ const MUTANTS = [
 
 const run = (cmd, args, opts = {}) => spawnSync(cmd, args, { encoding: 'utf8', shell: false, ...opts });
 
+// Midnight's toolchain does not run on native Windows, so from there the compile
+// goes through WSL. Inside WSL or on CI it runs directly.
 const compile = () => {
-  const r = run('wsl', ['-d', 'Ubuntu', '--', 'bash', '-lc',
-    `cd ${toWsl(root)} && compact compile --skip-zk src/inkan.compact build 2>&1 | tail -5`]);
+  const script = `cd ${process.platform === 'win32' ? toWsl(root) : root} && compact compile --skip-zk src/inkan.compact build 2>&1 | tail -5`;
+  const r = process.platform === 'win32'
+    ? run('wsl', ['-d', 'Ubuntu', '--', 'bash', '-lc', script])
+    : run('bash', ['-lc', script]);
   return { ok: r.status === 0 && !/Exception|error/i.test(r.stdout), out: r.stdout };
 };
 

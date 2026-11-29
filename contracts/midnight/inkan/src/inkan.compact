@@ -59,6 +59,7 @@ export circuit tagFieldRoot(): Bytes<32> { return pad(32, "alpaca:field-root:v1"
 export circuit tagFieldSalt(): Bytes<32> { return pad(32, "alpaca:field-salt:v1"); }
 export circuit tagJct(): Bytes<32> { return pad(32, "alpaca:jct-reg:v1"); }
 export circuit tagPayment(): Bytes<32> { return pad(32, "alpaca:payment:v1"); }
+export circuit tagRules(): Bytes<32> { return pad(32, "alpaca:rules:v2"); }
 
 // One tag per committed field. The tag keeps a value committed as `amount` from
 // ever verifying as `tax`, even when the two are numerically equal.
@@ -326,10 +327,19 @@ export pure circuit computeTaxTag(groups: TaxGroups, nonce: Bytes<32>): Bytes<32
   return persistentCommit<TaxGroups>(groups, deriveFieldSalt(nonce, tagFieldTaxTag()));
 }
 
-// The registration-number digest. Unsalted: the number is published
-// by the tax authority, so there is nothing for a salt to protect.
-export pure circuit computeJctReg(number: Uint<64>): Bytes<32> {
-  return persistentHash<Vector<2, Bytes<32>>>([tagJct(), u64Bytes(number)]);
+// The registration-number digest, salted from the invoice nonce.
+//
+// It used to be an unsalted hash, on the reasoning that the number is published
+// by the tax authority and so has nothing to hide. That reasoning was backwards.
+// Because every registration number is public, an unsalted digest can be matched
+// against the whole register in one pass: it named the seller of every qualified
+// invoice and linked all of their invoices together. Salted, it opens only for a
+// party who holds the nonce or is handed this field's salt.
+export pure circuit computeJctReg(number: Uint<64>, nonce: Bytes<32>): Bytes<32> {
+  return persistentCommit<Vector<2, Bytes<32>>>(
+    [tagJct(), u64Bytes(number)],
+    deriveFieldSalt(nonce, tagJct())
+  );
 }
 
 export pure circuit computeFieldCommitments(
@@ -364,19 +374,25 @@ export pure circuit computeCommitmentRoot(c: FieldCommitments): Bytes<32> {
   ]);
 }
 
-// The five rule bits, hashed. Rules R1..R4 are recorded, not enforced (by
+// The five rule bits, committed. Rules R1..R4 are recorded, not enforced (by
 // design), so the digest is what an audit compares against; R5 is the hash
 // binding, which this contract establishes by construction.
+//
+// Salted from the invoice nonce. Five booleans with R5 fixed have sixteen
+// possible values, so an unsalted hash of them was public in all but name:
+// anyone could read off which bookkeeping rules an invoice failed.
 export pure circuit computeRulesResult(
-  r1: Boolean, r2: Boolean, r3: Boolean, r4: Boolean, r5: Boolean
+  r1: Boolean, r2: Boolean, r3: Boolean, r4: Boolean, r5: Boolean,
+  nonce: Bytes<32>
 ): Bytes<32> {
-  return persistentHash<Vector<5, Bytes<32>>>([
+  return persistentCommit<Vector<6, Bytes<32>>>([
+    tagRules(),
     r1 as Field as Bytes<32>,
     r2 as Field as Bytes<32>,
     r3 as Field as Bytes<32>,
     r4 as Field as Bytes<32>,
     r5 as Field as Bytes<32>
-  ]);
+  ], deriveFieldSalt(nonce, tagRules()));
 }
 
 // The settlement anchor: a commitment to (invoice, amount) blinded by a salt
@@ -394,13 +410,20 @@ export pure circuit computePaymentAnchor(
 // Rules
 // ---------------------------------------------------------------------------
 
-// One tax group, without division: tax * 10000 = net * rate.
-// A rate above 10000 basis points (100%) is refused rather than only noted in
-// a comment.
-circuit taxGroupValid(g: TaxGroup): Boolean {
+// The two consumption-tax rates a qualified invoice may carry, in basis points:
+// 10% standard and 8% reduced (food and newspapers). Japan has no other rate.
+export circuit STANDARD_RATE_BPS(): Uint<64> { return 1000; }
+export circuit REDUCED_RATE_BPS(): Uint<64> { return 800; }
+
+// One tax group, without division: tax * 10000 = net * rate, at the one rate the
+// slot is for. An unused slot is all zeros.
+//
+// This used to accept any rate up to 100% in either slot, so a "qualified"
+// invoice could carry a 37% group and still pass. The slot now names its rate.
+circuit taxGroupValid(g: TaxGroup, rate: Uint<64>): Boolean {
   return g.rateBps == 0
     ? (g.netSum == 0 && g.taxSum == 0)
-    : (g.rateBps <= 10000 && g.taxSum * 10000 == g.netSum * g.rateBps);
+    : (g.rateBps == rate && g.taxSum * 10000 == g.netSum * g.rateBps);
 }
 
 // What must hold for an invoice to be created at all. R1..R4 are not among
@@ -413,12 +436,19 @@ circuit assertTermsValid(terms: InvoiceTerms, now: Uint<64>): [] {
          "alpaca: total must equal amount plus tax");
 
   if (terms.isJct) {
-    assert(taxGroupValid(terms.taxGroups.groupA), "alpaca: tax group A is inconsistent");
-    assert(taxGroupValid(terms.taxGroups.groupB), "alpaca: tax group B is inconsistent");
-    // Sum of (net + tax) over both groups equals the total.
-    assert((terms.taxGroups.groupA.netSum + terms.taxGroups.groupA.taxSum) +
-           (terms.taxGroups.groupB.netSum + terms.taxGroups.groupB.taxSum) == terms.totalAmount,
-           "alpaca: tax groups do not add up to the total");
+    const a = terms.taxGroups.groupA;
+    const b = terms.taxGroups.groupB;
+    assert(taxGroupValid(a, STANDARD_RATE_BPS()), "alpaca: tax group A is inconsistent");
+    assert(taxGroupValid(b, REDUCED_RATE_BPS()), "alpaca: tax group B is inconsistent");
+    assert(a.rateBps != 0 || b.rateBps != 0, "alpaca: a qualified invoice needs a tax group");
+    // The groups must be a breakdown of the invoice's own figures, not merely
+    // sum to its total. Checked only against the total, a seller could move tax
+    // into the net column (or out of it) and the invoice would still pass while
+    // stating a different tax from the one its groups prove.
+    assert(a.netSum + b.netSum == terms.amount,
+           "alpaca: tax group nets do not add up to the amount");
+    assert(a.taxSum + b.taxSum == terms.taxAmount,
+           "alpaca: tax group taxes do not add up to the tax");
   }
 }
 
@@ -502,7 +532,7 @@ export circuit createInvoice(
   const frame = TermsFrame { sellerKey: sellerKey, buyerKey: buyer, terms: terms };
 
   const taxTag = terms.isJct ? computeTaxTag(terms.taxGroups, nonce) : default<Bytes<32>>;
-  const jctReg = terms.isJct ? computeJctReg(terms.jctNumber) : default<Bytes<32>>;
+  const jctReg = terms.isJct ? computeJctReg(terms.jctNumber, nonce) : default<Bytes<32>>;
 
   // R1..R5, recorded as a digest an audit can compare against.
   const r1 = terms.taxAmount * 10000 == terms.amount * terms.taxRateBps;
@@ -517,7 +547,7 @@ export circuit createInvoice(
   invoiceParties.insert(id, Parties { sellerKey: disclose(sellerKey), buyerKey: buyer });
   invoiceCommitment.insert(id, disclose(computeCommitmentRoot(commitments)));
   invoiceFieldCommitments.insert(id, disclose(commitments));
-  invoiceRulesResult.insert(id, disclose(computeRulesResult(r1, r2, r3, r4, true)));
+  invoiceRulesResult.insert(id, disclose(computeRulesResult(r1, r2, r3, r4, true, nonce)));
   invoiceTaxTag.insert(id, disclose(taxTag));
   invoiceJctReg.insert(id, disclose(jctReg));
   invoiceArbiter.insert(id, disclose(arbiterKey));
