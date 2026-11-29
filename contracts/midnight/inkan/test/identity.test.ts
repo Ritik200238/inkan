@@ -24,7 +24,7 @@ import {
 } from './harness.js';
 
 describe('party keys', () => {
-  it('differ across deployments for the same secret', () => {
+  it('differ across deployments for the same secret', async () => {
     // The point of the salt: one person is not linkable across contracts by the
     // key they use in each.
     const a = pureCircuits.derivePartyKeyWith(bytes32(0x01), SELLER_SECRET);
@@ -32,23 +32,23 @@ describe('party keys', () => {
     expect(toHex(a)).not.toBe(toHex(b));
   });
 
-  it('differ between secrets within one deployment', () => {
+  it('differ between secrets within one deployment', async () => {
     const a = pureCircuits.derivePartyKeyWith(INSTANCE_SALT, SELLER_SECRET);
     const b = pureCircuits.derivePartyKeyWith(INSTANCE_SALT, BUYER_SECRET);
     expect(toHex(a)).not.toBe(toHex(b));
   });
 
-  it('are stable for one secret in one deployment, so a track record can accumulate', () => {
+  it('are stable for one secret in one deployment, so a track record can accumulate', async () => {
     const a = pureCircuits.derivePartyKeyWith(INSTANCE_SALT, SELLER_SECRET);
     const b = pureCircuits.derivePartyKeyWith(INSTANCE_SALT, SELLER_SECRET);
     expect(toHex(a)).toBe(toHex(b));
   });
 
-  it('are what each deployment records for the same seller secret, and differ between them', () => {
-    const d1 = deploy(SELLER_SECRET, bytes32(0x0a));
-    const d2 = deploy(SELLER_SECRET, bytes32(0x0b));
-    const made1 = create(d1, actor(d1, SELLER_SECRET), actor(d1, BUYER_SECRET));
-    const made2 = create(d2, actor(d2, SELLER_SECRET), actor(d2, BUYER_SECRET));
+  it('are what each deployment records for the same seller secret, and differ between them', async () => {
+    const d1 = await deploy(SELLER_SECRET, bytes32(0x0a));
+    const d2 = await deploy(SELLER_SECRET, bytes32(0x0b));
+    const made1 = await create(d1, actor(d1, SELLER_SECRET), actor(d1, BUYER_SECRET));
+    const made2 = await create(d2, actor(d2, SELLER_SECRET), actor(d2, BUYER_SECRET));
 
     const k1 = led(made1.d).invoiceParties.lookup(made1.invoiceId).sellerKey;
     const k2 = led(made2.d).invoiceParties.lookup(made2.invoiceId).sellerKey;

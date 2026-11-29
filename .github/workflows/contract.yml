@@ -29,12 +29,13 @@ jobs:
 
       # Midnight's own setup action, pinned as in example-zkloan's CI. The token
       # lifts the anonymous GitHub API limit that the shared runner IPs hit when
-      # the installer looks up compiler releases. Toolchain 0.31.1 provides the
-      # `pragma language_version 0.23` the contract declares.
+      # the installer looks up compiler releases. Toolchain 0.36.1 targets ledger 9,
+      # which every Midnight network has run since November 2026, and provides the
+      # `pragma language_version 0.28` the contract declares.
       - name: Install the Compact toolchain
         uses: midnightntwrk/setup-compact-action@836895c8fffbbea6bd986af2b17e8941ff29d1f8
         with:
-          compact-version: '0.31.1'
+          compact-version: '0.36.1'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 

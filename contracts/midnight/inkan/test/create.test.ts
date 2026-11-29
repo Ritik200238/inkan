@@ -18,6 +18,7 @@ import {
   create,
   ctx,
   deploy,
+  expectOk,
   expectThrows,
   jctTerms,
   led,
@@ -25,15 +26,15 @@ import {
   publicRecord,
 } from './harness.js';
 
-const setup = () => {
-  const d = deploy();
+const setup = async () => {
+  const d = await deploy();
   return { d, seller: actor(d, SELLER_SECRET), buyer: actor(d, BUYER_SECRET) };
 };
 
 describe('createInvoice: what it records', () => {
-  it('creates a pending invoice and fills every ledger map', () => {
-    const { d, seller, buyer } = setup();
-    const c = create(d, seller, buyer);
+  it('creates a pending invoice and fills every ledger map', async () => {
+    const { d, seller, buyer } = await setup();
+    const c = await create(d, seller, buyer);
     const l = led(c.d);
 
     expect(l.invoiceStatus.lookup(c.invoiceId)).toBe(InvoiceStatus.pending);
@@ -50,54 +51,54 @@ describe('createInvoice: what it records', () => {
     expect(toHex(parties.buyerKey)).toBe(toHex(buyer.key));
   });
 
-  it('counts the invoice against the seller in both counters', () => {
-    const { d, seller, buyer } = setup();
-    const c = create(d, seller, buyer);
+  it('counts the invoice against the seller in both counters', async () => {
+    const { d, seller, buyer } = await setup();
+    const c = await create(d, seller, buyer);
     expect(led(c.d).invoiceCount.lookup(seller.key)).toBe(1n);
     expect(led(c.d).auditCounter.lookup(seller.key)).toBe(1n);
 
-    const c2 = create(c.d, seller, buyer);
+    const c2 = await create(c.d, seller, buyer);
     expect(led(c2.d).invoiceCount.lookup(seller.key)).toBe(2n);
     expect(led(c2.d).auditCounter.lookup(seller.key)).toBe(2n);
   });
 
-  it('derives the identifier from the seller key and the nonce', () => {
-    const { d, seller, buyer } = setup();
-    const c = create(d, seller, buyer);
+  it('derives the identifier from the seller key and the nonce', async () => {
+    const { d, seller, buyer } = await setup();
+    const c = await create(d, seller, buyer);
     expect(toHex(c.invoiceId)).toBe(toHex(pureCircuits.deriveInvoiceId(seller.key, c.nonce)));
   });
 
-  it('records the arbiter, or zero when there is none', () => {
-    const { d, seller, buyer } = setup();
-    const none = create(d, seller, buyer);
+  it('records the arbiter, or zero when there is none', async () => {
+    const { d, seller, buyer } = await setup();
+    const none = await create(d, seller, buyer);
     expect(toHex(led(none.d).invoiceArbiter.lookup(none.invoiceId))).toBe(toHex(ZERO32));
 
     const arbiter = actor(d, STRANGER_SECRET);
-    const some = create(d, seller, buyer, { arbiterKey: arbiter.key });
+    const some = await create(d, seller, buyer, { arbiterKey: arbiter.key });
     expect(toHex(led(some.d).invoiceArbiter.lookup(some.invoiceId))).toBe(toHex(arbiter.key));
   });
 
-  it('is a different invoice for each nonce, so one seller can issue the same terms twice', () => {
-    const { d, seller, buyer } = setup();
-    const a = create(d, seller, buyer);
-    const b = create(a.d, seller, buyer);
+  it('is a different invoice for each nonce, so one seller can issue the same terms twice', async () => {
+    const { d, seller, buyer } = await setup();
+    const a = await create(d, seller, buyer);
+    const b = await create(a.d, seller, buyer);
     expect(toHex(a.invoiceId)).not.toBe(toHex(b.invoiceId));
   });
 });
 
 describe('createInvoice: commitments', () => {
-  it('stores the invoice hash a party can recompute from the terms', () => {
-    const { d, seller, buyer } = setup();
-    const c = create(d, seller, buyer);
+  it('stores the invoice hash a party can recompute from the terms', async () => {
+    const { d, seller, buyer } = await setup();
+    const c = await create(d, seller, buyer);
     const frame = { sellerKey: seller.key, buyerKey: buyer.key, terms: c.terms };
     expect(toHex(led(c.d).invoiceRegistry.lookup(c.invoiceId))).toBe(
       toHex(pureCircuits.computeInvoiceHash(frame, c.nonce)),
     );
   });
 
-  it('stores eleven field commitments that recompute exactly, and a root over them', () => {
-    const { d, seller, buyer } = setup();
-    const c = create(d, seller, buyer, { terms: jctTerms() });
+  it('stores eleven field commitments that recompute exactly, and a root over them', async () => {
+    const { d, seller, buyer } = await setup();
+    const c = await create(d, seller, buyer, { terms: jctTerms() });
     const frame = { sellerKey: seller.key, buyerKey: buyer.key, terms: c.terms };
     const taxTag = pureCircuits.computeTaxTag(c.terms.taxGroups, c.nonce);
     const jctReg = pureCircuits.computeJctReg(c.terms.jctNumber);
@@ -114,7 +115,7 @@ describe('createInvoice: commitments', () => {
     );
   });
 
-  it('gives each field its own salt, so opening one field opens only that one', () => {
+  it('gives each field its own salt, so opening one field opens only that one', async () => {
     const nonce = randomBytes32();
     const a = pureCircuits.deriveFieldSalt(nonce, pureCircuits.tagFieldAmount());
     const b = pureCircuits.deriveFieldSalt(nonce, pureCircuits.tagFieldTax());
@@ -127,7 +128,7 @@ describe('createInvoice: commitments', () => {
     );
   });
 
-  it('lets an auditor reproduce a field from its salt alone, without the nonce', () => {
+  it('lets an auditor reproduce a field from its salt alone, without the nonce', async () => {
     const nonce = randomBytes32();
     const tag = pureCircuits.tagFieldAmount();
     const v = new Uint8Array(32).fill(9);
@@ -142,13 +143,13 @@ describe('createInvoice: commitments', () => {
     );
   });
 
-  it('stores a tax tag and registration digest for a qualified invoice, zero otherwise', () => {
-    const { d, seller, buyer } = setup();
-    const plain = create(d, seller, buyer);
+  it('stores a tax tag and registration digest for a qualified invoice, zero otherwise', async () => {
+    const { d, seller, buyer } = await setup();
+    const plain = await create(d, seller, buyer);
     expect(toHex(led(plain.d).invoiceTaxTag.lookup(plain.invoiceId))).toBe(toHex(ZERO32));
     expect(toHex(led(plain.d).invoiceJctReg.lookup(plain.invoiceId))).toBe(toHex(ZERO32));
 
-    const jct = create(d, seller, buyer, { terms: jctTerms() });
+    const jct = await create(d, seller, buyer, { terms: jctTerms() });
     expect(toHex(led(jct.d).invoiceTaxTag.lookup(jct.invoiceId))).toBe(
       toHex(pureCircuits.computeTaxTag(jct.terms.taxGroups, jct.nonce)),
     );
@@ -157,7 +158,7 @@ describe('createInvoice: commitments', () => {
     );
   });
 
-  it('salts the tax tag, so identical tax groups on two invoices do not share a tag', () => {
+  it('salts the tax tag, so identical tax groups on two invoices do not share a tag', async () => {
     // A bare hash of round amounts would be identical, and guessable.
     const a = pureCircuits.computeTaxTag(jctTerms().taxGroups, randomBytes32());
     const b = pureCircuits.computeTaxTag(jctTerms().taxGroups, randomBytes32());
@@ -166,18 +167,18 @@ describe('createInvoice: commitments', () => {
 });
 
 describe('createInvoice: privacy', () => {
-  it('writes no amount, tax, total or due date into public state', () => {
-    const { d, seller, buyer } = setup();
-    const c = create(d, seller, buyer);
+  it('writes no amount, tax, total or due date into public state', async () => {
+    const { d, seller, buyer } = await setup();
+    const c = await create(d, seller, buyer);
     const text = publicRecord(c.d, c.invoiceId);
     for (const n of [c.terms.amount, c.terms.taxAmount, c.terms.totalAmount, c.terms.dueDate]) {
       expect(text).not.toContain(n.toString());
     }
   });
 
-  it('writes no payout address into public state', () => {
-    const { d, seller, buyer } = setup();
-    const c = create(d, seller, buyer);
+  it('writes no payout address into public state', async () => {
+    const { d, seller, buyer } = await setup();
+    const c = await create(d, seller, buyer);
     const text = publicRecord(c.d, c.invoiceId);
     expect(text).not.toContain(toHex(c.terms.sellerPayout));
     expect(text).not.toContain(toHex(c.terms.buyerPayout));
@@ -185,76 +186,76 @@ describe('createInvoice: privacy', () => {
 });
 
 describe('createInvoice: rules that are enforced', () => {
-  it('refuses a seller invoicing themselves', () => {
-    const { d, seller } = setup();
-    expectThrows(() => create(d, seller, seller), 'seller and buyer must differ');
+  it('refuses a seller invoicing themselves', async () => {
+    const { d, seller } = await setup();
+    await expectThrows(async () => await create(d, seller, seller), 'seller and buyer must differ');
   });
 
-  it('refuses a zero amount', () => {
-    const { d, seller, buyer } = setup();
-    expectThrows(
-      () =>
-        create(d, seller, buyer, {
+  it('refuses a zero amount', async () => {
+    const { d, seller, buyer } = await setup();
+    await expectThrows(
+      async () =>
+        await create(d, seller, buyer, {
           terms: plainTerms({ amount: 0n, taxAmount: 0n, totalAmount: 0n }),
         }),
       'amount must be positive',
     );
   });
 
-  it('refuses an amount above the cap, and accepts the cap itself', () => {
-    const { d, seller, buyer } = setup();
+  it('refuses an amount above the cap, and accepts the cap itself', async () => {
+    const { d, seller, buyer } = await setup();
     const cap = 1_000_000_000_000_000n;
-    expectThrows(
-      () =>
-        create(d, seller, buyer, {
+    await expectThrows(
+      async () =>
+        await create(d, seller, buyer, {
           terms: plainTerms({ amount: cap + 1n, taxAmount: 0n, totalAmount: cap + 1n }),
         }),
       'amount exceeds the maximum',
     );
-    expect(() =>
-      create(d, seller, buyer, {
+    await expectOk(async () =>
+      await create(d, seller, buyer, {
         terms: plainTerms({ amount: cap, taxAmount: 0n, totalAmount: cap }),
       }),
-    ).not.toThrow();
+    );
   });
 
-  it('refuses a total that is not amount plus tax', () => {
-    const { d, seller, buyer } = setup();
-    expectThrows(
-      () => create(d, seller, buyer, { terms: plainTerms({ totalAmount: 111n * MICRO }) }),
+  it('refuses a total that is not amount plus tax', async () => {
+    const { d, seller, buyer } = await setup();
+    await expectThrows(
+      async () => await create(d, seller, buyer, { terms: plainTerms({ totalAmount: 111n * MICRO }) }),
       'total must equal amount plus tax',
     );
   });
 
-  it('refuses a due date behind the claimed time, and accepts one equal to it', () => {
-    const { d, seller, buyer } = setup();
-    expectThrows(
-      () => create(d, seller, buyer, { terms: plainTerms({ dueDate: T0 - 1n }) }),
+  it('refuses a due date behind the claimed time, and accepts one equal to it', async () => {
+    const { d, seller, buyer } = await setup();
+    await expectThrows(
+      async () => await create(d, seller, buyer, { terms: plainTerms({ dueDate: T0 - 1n }) }),
       'due date is in the past',
     );
-    expect(() => create(d, seller, buyer, { terms: plainTerms({ dueDate: T0 }) })).not.toThrow();
+    await expectOk(async () => await create(d, seller, buyer, { terms: plainTerms({ dueDate: T0 }) }));
   });
 
-  it('refuses an invoice id that is already used', () => {
-    const { d, seller, buyer } = setup();
+  it('refuses an invoice id that is already used', async () => {
+    const { d, seller, buyer } = await setup();
     const nonce = randomBytes32();
-    const first = create(d, seller, buyer, { nonce });
-    expectThrows(() => create(first.d, seller, buyer, { nonce }), 'invoice id already used');
+    const first = await create(d, seller, buyer, { nonce });
+    await expectThrows(async () => await create(first.d, seller, buyer, { nonce }), 'invoice id already used');
   });
 });
 
 describe('createInvoice: qualified-invoice tax rules', () => {
-  it('accepts consistent tax groups', () => {
-    const { d, seller, buyer } = setup();
-    expect(() => create(d, seller, buyer, { terms: jctTerms() })).not.toThrow();
+  it('accepts consistent tax groups', async () => {
+    const { d, seller, buyer } = await setup();
+    await expectOk(async () => await create(d, seller, buyer, { terms: jctTerms() }));
   });
 
-  it('refuses group A when its tax is not net times rate', () => {
-    const { d, seller, buyer } = setup();
+  it('refuses group A when its tax is not net times rate', async () => {
+    const { d, seller, buyer } = await setup();
     const t = jctTerms();
-    expectThrows(
-      () =>
-        create(d, seller, buyer, {
+    await expectThrows(
+      async () =>
+        await create(d, seller, buyer, {
           terms: jctTerms({
             taxGroups: { ...t.taxGroups, groupA: { ...t.taxGroups.groupA, taxSum: 11n * MICRO } },
           }),
@@ -263,12 +264,12 @@ describe('createInvoice: qualified-invoice tax rules', () => {
     );
   });
 
-  it('refuses group B when its tax is not net times rate', () => {
-    const { d, seller, buyer } = setup();
+  it('refuses group B when its tax is not net times rate', async () => {
+    const { d, seller, buyer } = await setup();
     const t = jctTerms();
-    expectThrows(
-      () =>
-        create(d, seller, buyer, {
+    await expectThrows(
+      async () =>
+        await create(d, seller, buyer, {
           terms: jctTerms({
             taxGroups: { ...t.taxGroups, groupB: { ...t.taxGroups.groupB, taxSum: 5n * MICRO } },
           }),
@@ -277,14 +278,14 @@ describe('createInvoice: qualified-invoice tax rules', () => {
     );
   });
 
-  it('refuses groups that do not add up to the total', () => {
-    const { d, seller, buyer } = setup();
+  it('refuses groups that do not add up to the total', async () => {
+    const { d, seller, buyer } = await setup();
     const t = jctTerms();
     // Each group stays internally consistent but group B is larger, so only the
     // sum rule can catch it.
-    expectThrows(
-      () =>
-        create(d, seller, buyer, {
+    await expectThrows(
+      async () =>
+        await create(d, seller, buyer, {
           terms: jctTerms({
             taxGroups: {
               ...t.taxGroups,
@@ -296,11 +297,11 @@ describe('createInvoice: qualified-invoice tax rules', () => {
     );
   });
 
-  it('refuses a rate above 100%', () => {
-    const { d, seller, buyer } = setup();
-    expectThrows(
-      () =>
-        create(d, seller, buyer, {
+  it('refuses a rate above 100%', async () => {
+    const { d, seller, buyer } = await setup();
+    await expectThrows(
+      async () =>
+        await create(d, seller, buyer, {
           terms: jctTerms({
             taxGroups: {
               groupA: { rateBps: 10_001n, netSum: 100n * MICRO, taxSum: 100_010_000n },
@@ -317,12 +318,12 @@ describe('createInvoice: qualified-invoice tax rules', () => {
     );
   });
 
-  it('refuses an unused slot that carries a value', () => {
-    const { d, seller, buyer } = setup();
+  it('refuses an unused slot that carries a value', async () => {
+    const { d, seller, buyer } = await setup();
     const t = jctTerms();
-    expectThrows(
-      () =>
-        create(d, seller, buyer, {
+    await expectThrows(
+      async () =>
+        await create(d, seller, buyer, {
           terms: jctTerms({
             taxGroups: { ...t.taxGroups, groupB: { rateBps: 0n, netSum: 1n, taxSum: 0n } },
           }),
@@ -331,11 +332,11 @@ describe('createInvoice: qualified-invoice tax rules', () => {
     );
   });
 
-  it('ignores the groups on an invoice that is not qualified', () => {
+  it('ignores the groups on an invoice that is not qualified', async () => {
     // These checks apply to qualified invoices only. Garbage in the groups
     // of a plain invoice must neither fail it nor leak into a stored tag.
-    const { d, seller, buyer } = setup();
-    const c = create(d, seller, buyer, {
+    const { d, seller, buyer } = await setup();
+    const c = await create(d, seller, buyer, {
       terms: plainTerms({
         taxGroups: {
           groupA: { rateBps: 9n, netSum: 9n, taxSum: 9n },
@@ -346,14 +347,14 @@ describe('createInvoice: qualified-invoice tax rules', () => {
     expect(toHex(led(c.d).invoiceTaxTag.lookup(c.invoiceId))).toBe(toHex(ZERO32));
   });
 
-  it('is exact for amounts that are not multiples of 10000', () => {
+  it('is exact for amounts that are not multiples of 10000', async () => {
     // 15,000 at 10% is 1,500. Dividing first, (net / 10000) * rate, would give 1,000,
     // which only matched the true tax when the net was a multiple of 10000.
-    const { d, seller, buyer } = setup();
+    const { d, seller, buyer } = await setup();
     const net = 15_000n;
     const tax = 1_500n;
-    expect(() =>
-      create(d, seller, buyer, {
+    await expectOk(async () =>
+      await create(d, seller, buyer, {
         terms: jctTerms({
           amount: net,
           taxAmount: tax,
@@ -366,60 +367,60 @@ describe('createInvoice: qualified-invoice tax rules', () => {
           },
         }),
       }),
-    ).not.toThrow();
+    );
   });
 });
 
 describe('createInvoice: the recorded rule results', () => {
-  const digest = (d: ReturnType<typeof setup>['d'], id: Uint8Array) =>
+  const digest = (d: Awaited<ReturnType<typeof setup>>['d'], id: Uint8Array) =>
     toHex(led(d).invoiceRulesResult.lookup(id));
   const expected = (r1: boolean, r2: boolean, r3: boolean, r4: boolean) =>
     toHex(pureCircuits.computeRulesResult(r1, r2, r3, r4, true));
 
-  it('records all five rules as holding for a consistent invoice', () => {
-    const { d, seller, buyer } = setup();
-    const c = create(d, seller, buyer);
+  it('records all five rules as holding for a consistent invoice', async () => {
+    const { d, seller, buyer } = await setup();
+    const c = await create(d, seller, buyer);
     expect(digest(c.d, c.invoiceId)).toBe(expected(true, true, true, true));
   });
 
-  it('records R1 false when the tax does not match the stated rate, without refusing', () => {
+  it('records R1 false when the tax does not match the stated rate, without refusing', async () => {
     // Recorded, not enforced: the digest is what an audit
     // compares against, and an invoice that fails a rule is still an invoice.
-    const { d, seller, buyer } = setup();
-    const c = create(d, seller, buyer, { terms: plainTerms({ taxRateBps: 800n }) });
+    const { d, seller, buyer } = await setup();
+    const c = await create(d, seller, buyer, { terms: plainTerms({ taxRateBps: 800n }) });
     expect(digest(c.d, c.invoiceId)).toBe(expected(false, true, true, true));
   });
 
-  it('records R3 false when the stated expected total differs', () => {
-    const { d, seller, buyer } = setup();
-    const c = create(d, seller, buyer, { terms: plainTerms({ expectedTotal: 1n }) });
+  it('records R3 false when the stated expected total differs', async () => {
+    const { d, seller, buyer } = await setup();
+    const c = await create(d, seller, buyer, { terms: plainTerms({ expectedTotal: 1n }) });
     expect(digest(c.d, c.invoiceId)).toBe(expected(true, true, false, true));
   });
 
-  it('records R4 false when the line items do not sum to the amount', () => {
-    const { d, seller, buyer } = setup();
-    const c = create(d, seller, buyer, { terms: plainTerms({ lineItemsSum: 1n }) });
+  it('records R4 false when the line items do not sum to the amount', async () => {
+    const { d, seller, buyer } = await setup();
+    const c = await create(d, seller, buyer, { terms: plainTerms({ lineItemsSum: 1n }) });
     expect(digest(c.d, c.invoiceId)).toBe(expected(true, true, true, false));
   });
 });
 
 describe('createInvoice: time', () => {
-  it('refuses a claimed time ahead of the block', () => {
-    const { d, seller, buyer } = setup();
-    expectThrows(() => create(d, seller, buyer, { claimedTime: T0 + 1n }), 'timestamp is in the future');
+  it('refuses a claimed time ahead of the block', async () => {
+    const { d, seller, buyer } = await setup();
+    await expectThrows(async () => await create(d, seller, buyer, { claimedTime: T0 + 1n }), 'timestamp is in the future');
   });
 
-  it('refuses a claimed time further behind the block than the window', () => {
-    const { d, seller, buyer } = setup();
+  it('refuses a claimed time further behind the block than the window', async () => {
+    const { d, seller, buyer } = await setup();
     const w = pureCircuits.TIMESTAMP_WINDOW();
-    expectThrows(
-      () => create(d, seller, buyer, { claimedTime: T0 - w - 1n }),
+    await expectThrows(
+      async () => await create(d, seller, buyer, { claimedTime: T0 - w - 1n }),
       'timestamp is too far in the past',
     );
-    expect(() => create(d, seller, buyer, { claimedTime: T0 - w })).not.toThrow();
+    await expectOk(async () => await create(d, seller, buyer, { claimedTime: T0 - w }));
   });
 
-  it('allows exactly one hour of slack, pinned here on purpose', () => {
+  it('allows exactly one hour of slack, pinned here on purpose', async () => {
     // The tests above take their bound from the contract, so widening the window
     // would leave them green while the guarantee got weaker. Pinning the number
     // makes loosening it a change someone has to justify.
@@ -428,27 +429,27 @@ describe('createInvoice: time', () => {
 });
 
 describe('createInvoice: the witness boundary', () => {
-  it('refuses to prove with a secret of the wrong length', () => {
-    const { d, buyer } = setup();
+  it('refuses to prove with a secret of the wrong length', async () => {
+    const { d, buyer } = await setup();
     const seller = { ...actor(d, SELLER_SECRET), state: { secret: new Uint8Array(31).fill(1) } };
-    expectThrows(() => create(d, seller, buyer), 'must be 32 bytes');
+    await expectThrows(async () => await create(d, seller, buyer), 'must be 32 bytes');
   });
 
-  it('refuses to prove with an all-zero secret', () => {
-    const { d, buyer } = setup();
+  it('refuses to prove with an all-zero secret', async () => {
+    const { d, buyer } = await setup();
     const seller = { ...actor(d, SELLER_SECRET), state: { secret: new Uint8Array(32) } };
-    expectThrows(() => create(d, seller, buyer), 'all zeros');
+    await expectThrows(async () => await create(d, seller, buyer), 'all zeros');
   });
 
-  it('refuses to prove with an all-zero nonce', () => {
-    const { d, seller, buyer } = setup();
-    expectThrows(() => create(d, seller, buyer, { nonce: new Uint8Array(32) }), 'all zeros');
+  it('refuses to prove with an all-zero nonce', async () => {
+    const { d, seller, buyer } = await setup();
+    await expectThrows(async () => await create(d, seller, buyer, { nonce: new Uint8Array(32) }), 'all zeros');
   });
 
-  it('refuses to create when no invoice has been staged', () => {
-    const { d, seller, buyer } = setup();
-    expectThrows(
-      () => d.contract.impureCircuits.createInvoice(ctx(d, seller.state), buyer.key, ZERO32, T0),
+  it('refuses to create when no invoice has been staged', async () => {
+    const { d, seller, buyer } = await setup();
+    await expectThrows(
+      async () => await d.contract.impureCircuits.createInvoice(ctx('createInvoice', d, seller.state), buyer.key, ZERO32, T0),
       'no invoice is staged',
     );
   });

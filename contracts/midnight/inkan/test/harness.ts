@@ -89,10 +89,14 @@ export type Deployed = {
   readonly privateState: InkanPrivateState;
 };
 
+// compact-runtime 0.21 keeps the per-call state under `callContext`, because a
+// circuit context can now span several contracts in one cross-contract call tree.
 type CircuitResult = {
   context: {
-    currentQueryContext: { state: ChargedState };
-    currentPrivateState: InkanPrivateState;
+    callContext: {
+      currentQueryContext: { state: ChargedState };
+      currentPrivateState: InkanPrivateState | undefined;
+    };
   };
 };
 
@@ -100,13 +104,15 @@ type CircuitResult = {
 // Deployment and execution
 // ---------------------------------------------------------------------------
 
-export const deploy = (
+// Since compact-runtime 0.21 (toolchain 0.36, ledger 9) the constructor and every
+// impure circuit return a promise, so deployment and each call are awaited.
+export const deploy = async (
   deployerSecret: Uint8Array = SELLER_SECRET,
   salt: Uint8Array = INSTANCE_SALT,
-): Deployed => {
+): Promise<Deployed> => {
   const contract = new Contract<InkanPrivateState>(witnesses);
   const privateState = emptyPrivateState(deployerSecret);
-  const init = contract.initialState(createConstructorContext(privateState, COIN_PK), salt);
+  const init = await contract.initialState(createConstructorContext(privateState, COIN_PK), salt);
   return {
     contract,
     contractState: init.currentContractState.data,
@@ -114,28 +120,40 @@ export const deploy = (
   };
 };
 
-/** Build a circuit context, optionally as a different actor and at a set time. */
+export type CircuitName = keyof Contract<InkanPrivateState>['impureCircuits'];
+
+/**
+ * Build a circuit context for `circuitId`, optionally as a different actor and at
+ * a set time. The runtime now records which circuit a context is for, so the
+ * name is required rather than inferred.
+ */
 export const ctx = (
+  circuitId: CircuitName,
   d: Deployed,
   privateState: InkanPrivateState = d.privateState,
   time: bigint = T0,
 ) =>
-  createCircuitContext(
-    dummyContractAddress(),
-    COIN_PK,
-    d.contractState,
+  createCircuitContext({
+    circuitId,
+    contractAddress: dummyContractAddress(),
+    coinPublicKeyOrZswapState: COIN_PK,
+    contractState: d.contractState,
     privateState,
-    undefined,
-    undefined,
-    Number(time),
-  );
+    time: Number(time),
+  });
 
 /** Fold a circuit result back in so the next call sees the new state. */
-export const advance = (d: Deployed, result: CircuitResult): Deployed => ({
-  contract: d.contract,
-  contractState: result.context.currentQueryContext.state,
-  privateState: clearActive(result.context.currentPrivateState),
-});
+export const advance = (d: Deployed, result: CircuitResult): Deployed => {
+  const next = result.context.callContext;
+  if (next.currentPrivateState === undefined) {
+    throw new Error('the circuit returned no private state; the call context is not Inkan’s');
+  }
+  return {
+    contract: d.contract,
+    contractState: next.currentQueryContext.state,
+    privateState: clearActive(next.currentPrivateState),
+  };
+};
 
 export const led = (d: Deployed): Ledger => ledger(d.contractState);
 
@@ -236,7 +254,7 @@ export type Created = {
 };
 
 /** Create an invoice from `seller` to `buyer`. */
-export const create = (
+export const create = async (
   d: Deployed,
   seller: Actor,
   buyer: Actor,
@@ -247,11 +265,11 @@ export const create = (
     claimedTime?: bigint;
     blockTime?: bigint;
   } = {},
-): Created => {
+): Promise<Created> => {
   const terms = options.terms ?? plainTerms();
   const nonce = options.nonce ?? randomBytes32();
-  const result = d.contract.impureCircuits.createInvoice(
-    ctx(d, stage(seller.state, terms, nonce), options.blockTime ?? T0),
+  const result = await d.contract.impureCircuits.createInvoice(
+    ctx('createInvoice', d, stage(seller.state, terms, nonce), options.blockTime ?? T0),
     buyer.key,
     options.arbiterKey ?? ZERO32,
     options.claimedTime ?? T0,
@@ -259,10 +277,14 @@ export const create = (
   return { d: advance(d, result), invoiceId: result.result, terms, nonce, seller, buyer };
 };
 
-/** Assert a call throws, and that the message names the expected cause. */
-export const expectThrows = (fn: () => unknown, fragment: string): Error => {
+/**
+ * Assert a call is refused, and that the message names the expected cause.
+ * Awaits the call, so a circuit that rejects asynchronously is caught the same way
+ * as one that throws before returning.
+ */
+export const expectThrows = async (fn: () => unknown, fragment: string): Promise<Error> => {
   try {
-    fn();
+    await fn();
   } catch (error) {
     const err = error as Error;
     if (!err.message.includes(fragment)) {
@@ -272,6 +294,9 @@ export const expectThrows = (fn: () => unknown, fragment: string): Error => {
   }
   throw new Error(`expected a failure mentioning "${fragment}", but the call succeeded`);
 };
+
+/** Assert a call succeeds. The async counterpart of `expect(fn).not.toThrow()`. */
+export const expectOk = async <T>(fn: () => T | Promise<T>): Promise<T> => fn();
 
 export const coin = (value: bigint, color: Uint8Array = NATIVE_COLOR) => ({
   nonce: randomBytes32(),

@@ -42,7 +42,7 @@
 //   but cannot read it. Each claim is bounded against the block so it can be
 //   neither in the future nor more than an hour stale.
 
-pragma language_version 0.23;
+pragma language_version 0.28;
 
 import CompactStandardLibrary;
 
