@@ -6,20 +6,19 @@
 // will not clone this repository, so this script does the other half: it deploys
 // the real contract to a public network, runs the flow in `flow.ts` against it, and
 // writes `docs/receipts/preview.json` -- one entry per transaction with the circuit
-// called, the transaction hash, the block, three public explorer links, and the
-// state change read back through the public indexer rather than taken from the
-// local result of the call.
+// called, the transaction hash, the block, public explorer links, and the state
+// change read back through the public indexer rather than taken from the local
+// result of the call.
 //
 //   INKAN_SEED_FILE=<path outside this repo> npm run preview:deploy
 //
-// A wallet's first scan of a public chain takes the better part of an hour, and
-// every correction to a script used to cost another one. So this process does the
-// slow part once and then stays alive: with INKAN_SESSION=1 it waits, and each
-// time `scripts/.run-flow` appears it loads a fresh copy of `flow.ts` and runs it.
-// Create `scripts/.stop` to end the session.
+// A wallet's first scan of a public chain is slow, and every correction to a script
+// used to cost another one. So this process does the slow part once and then stays
+// alive: with INKAN_SESSION=1 it waits, and each time `scripts/.run-flow` appears it
+// loads a fresh copy of `flow.ts` and runs it. Create `scripts/.stop` to end it.
 //
 // Other switches:
-//   INKAN_CHECK_ONLY=1           sync, print the balances and stop
+//   INKAN_CHECK_ONLY=1           sync, print the address and balances, and stop
 //   INKAN_CONTRACT_ADDRESS=...   join a contract an earlier run deployed
 //   INKAN_DEPLOY_TX=...          that contract's deploy transaction, read from the chain
 //
@@ -39,21 +38,19 @@ import { httpClientProofProvider } from '@midnight-ntwrk/midnight-js-http-client
 import { indexerPublicDataProvider } from '@midnight-ntwrk/midnight-js-indexer-public-data-provider';
 import { levelPrivateStateProvider } from '@midnight-ntwrk/midnight-js-level-private-state-provider';
 import { NodeZkConfigProvider } from '@midnight-ntwrk/midnight-js-node-zk-config-provider';
-import { setNetworkId } from '@midnight-ntwrk/midnight-js-network-id';
-import { nativeToken } from '@midnight-ntwrk/midnight-js-protocol/ledger';
-import type { FinalizedTxData } from '@midnight-ntwrk/midnight-js-types';
 import type { EnvironmentConfiguration } from '@midnight-ntwrk/testkit-js';
-import { UnshieldedAddress } from '@midnight-ntwrk/wallet-sdk-address-format';
+import { UnshieldedAddress } from '@midnightntwrk/wallet-sdk-address-format';
 
 import { compiledInkanContract, emptyPrivateState, type InkanPrivateState } from '../src/index.js';
 import { randomBytes32 } from '../src/util.js';
-import type { Session } from './flow.js';
+import type { Session, TxReceipt } from './flow.js';
 import {
-  E2EWalletProvider,
   addressesOf,
   buildWallet,
+  nightBalances,
   registerForDust,
   waitForSync,
+  walletProviders,
   type WalletContext,
 } from './lib/wallet.js';
 
@@ -69,7 +66,8 @@ const ZK_DIR = 'build-zk';
 
 // Preview endpoints, from the networks guide in the Midnight docs
 // (docs/guides/networks-and-environments.mdx, "Environment reference"). Preview is
-// Midnight-hosted and needs no token.
+// Midnight-hosted and needs no token. It relaunched as a new ledger 9 chain on
+// 7 November 2026 with the same endpoints (docs/relnotes/ledger-9.mdx).
 const PREVIEW: EnvironmentConfiguration = {
   walletNetworkId: 'preview',
   networkId: 'preview',
@@ -77,7 +75,7 @@ const PREVIEW: EnvironmentConfiguration = {
   indexerWS: 'wss://indexer.preview.midnight.network/api/v4/graphql/ws',
   node: 'https://rpc.preview.midnight.network',
   nodeWS: 'wss://rpc.preview.midnight.network',
-  faucet: 'https://midnight-tmnight-preview.nethermind.dev/',
+  faucet: 'https://faucet.preview.midnight.network/',
   proofServer: process.env.INKAN_PROOF_SERVER ?? 'http://127.0.0.1:6300',
 };
 
@@ -96,7 +94,7 @@ const assertOk = (condition: boolean, message: string): void => {
  * Used when joining a contract that an earlier run deployed: that run's own result
  * is gone, and the chain is the better source for its receipt anyway.
  */
-export const fetchTransaction = async (txHash: string): Promise<FinalizedTxData> => {
+export const fetchTransaction = async (txHash: string): Promise<TxReceipt> => {
   const response = await fetch(PREVIEW.indexer, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -126,7 +124,7 @@ export const fetchTransaction = async (txHash: string): Promise<FinalizedTxData>
     blockHeight: t.block.height,
     blockTimestamp: t.block.timestamp,
     status: t.transactionResult?.status ?? 'UNKNOWN',
-  } as unknown as FinalizedTxData;
+  };
 };
 
 const resolveSeed = (): string => {
@@ -149,47 +147,45 @@ const resolveSeed = (): string => {
 };
 
 const main = async (): Promise<void> => {
-  setNetworkId('preview');
   const startedAt = new Date().toISOString();
 
-  // The cheap checks come first. The scan below takes most of an hour, and a
-  // mistake found after it costs another one.
+  // The cheap checks come first. The scan below is slow, and a mistake found
+  // after it costs another one.
   const existing = process.env.INKAN_CONTRACT_ADDRESS?.trim();
   const existingDeployTx = process.env.INKAN_DEPLOY_TX?.trim();
-  let deployReceipt: FinalizedTxData | undefined;
+  let deployReceipt: TxReceipt | undefined;
   if (existing !== undefined && existing !== '') {
     assertOk(existingDeployTx !== undefined && existingDeployTx !== '', 'INKAN_DEPLOY_TX is needed to join, so the deploy receipt can be read from the chain');
     deployReceipt = await fetchTransaction(existingDeployTx!);
-    assertOk(String(deployReceipt.status) === 'SUCCESS', `the deploy transaction did not succeed (${String(deployReceipt.status)})`);
-    logger.info(`deploy transaction ${deployReceipt.txHash} read from the chain: ${String(deployReceipt.status)} in block ${deployReceipt.blockHeight}`);
+    assertOk(deployReceipt.status === 'SUCCESS', `the deploy transaction did not succeed (${deployReceipt.status})`);
+    logger.info(`deploy transaction ${deployReceipt.txHash} read from the chain: ${deployReceipt.status} in block ${deployReceipt.blockHeight}`);
   }
   if (!fs.existsSync(path.resolve(PACKAGE_ROOT, ZK_DIR, 'keys'))) {
     throw new Error(`inkan: ${ZK_DIR}/keys is missing. Run: compact compile src/inkan.compact ${ZK_DIR}`);
   }
   const seed = resolveSeed();
 
-  const ctx: WalletContext = await buildWallet(PREVIEW, seed);
+  const ctx: WalletContext = await buildWallet(PREVIEW, seed, logger);
   const { unshielded } = await addressesOf(ctx);
   const payer = UnshieldedAddress.codec.encode('preview', unshielded).toString();
   logger.info(`network preview, paying from ${payer}`);
 
   await waitForSync(ctx, logger, 3_600_000);
 
-  const night = nativeToken().raw;
-  const state = await Rx.firstValueFrom(ctx.wallet.state());
-  const unshieldedNight = state.unshielded?.balances[night] ?? 0n;
-  const shieldedNight = state.shielded?.balances[night] ?? 0n;
-  logger.info(`NIGHT balance: unshielded ${unshieldedNight}, shielded ${shieldedNight}`);
+  const balances = nightBalances(await Rx.firstValueFrom(ctx.wallet.state()));
+  logger.info(`NIGHT balance: unshielded ${balances.unshielded}, shielded ${balances.shielded}`);
   if (process.env.INKAN_CHECK_ONLY === '1') {
     await ctx.wallet.stop().catch(() => undefined);
     return;
   }
-  assertOk(unshieldedNight + shieldedNight > 0n, `the wallet holds no NIGHT. Fund ${payer} first.`);
+  assertOk(balances.unshielded + balances.shielded > 0n, `the wallet holds no NIGHT. Fund ${payer} first.`);
 
   await registerForDust(ctx, logger);
 
-  const walletProvider = new E2EWalletProvider(ctx, logger);
-  const zkConfigProvider = new NodeZkConfigProvider<string>(path.resolve(PACKAGE_ROOT, ZK_DIR));
+  const { walletProvider, midnightProvider } = walletProviders(ctx, logger);
+  // compactc 0.36 writes `compiler/contract-manifest.json`; the provider refuses
+  // any artifact that does not match it.
+  const zkConfigProvider = new NodeZkConfigProvider<string>(path.resolve(PACKAGE_ROOT, ZK_DIR), { verify: 'require' });
   const compiled = compiledInkanContract(`../${ZK_DIR}`);
 
   const providers = {
@@ -203,7 +199,8 @@ const main = async (): Promise<void> => {
     zkConfigProvider,
     proofProvider: httpClientProofProvider(PREVIEW.proofServer, zkConfigProvider),
     walletProvider,
-    midnightProvider: walletProvider,
+    midnightProvider,
+    config: { networkId: PREVIEW.networkId, ttlSeconds: 3600 },
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
   } as any;
 
@@ -212,7 +209,6 @@ const main = async (): Promise<void> => {
   let address: string;
   if (existing !== undefined && existing !== '') {
     address = existing;
-    providers.privateStateProvider.setContractAddress(address);
     deployed = await findDeployedContract(providers, {
       compiledContract: compiled,
       contractAddress: address,
@@ -228,9 +224,15 @@ const main = async (): Promise<void> => {
       initialPrivateState: emptyPrivateState(randomBytes32()),
       args: [randomBytes32()],
     });
-    address = deployed.deployTxData.public.contractAddress;
-    providers.privateStateProvider.setContractAddress(address);
-    deployReceipt = deployed.deployTxData.public as FinalizedTxData;
+    const pub = deployed.deployTxData.public;
+    address = pub.contractAddress;
+    deployReceipt = {
+      txHash: pub.txHash,
+      txId: pub.txId,
+      blockHeight: pub.blockHeight,
+      blockTimestamp: pub.blockTimestamp,
+      status: String(pub.status),
+    };
     logger.info(`contract address ${address}; deploy transaction ${deployReceipt.txHash} in block ${deployReceipt.blockHeight}`);
   }
   assertOk(deployReceipt !== undefined, 'no deploy receipt');
@@ -240,9 +242,7 @@ const main = async (): Promise<void> => {
     providers,
     deployed,
     address,
-    walletProvider,
     deployReceipt: deployReceipt!,
-    night,
     payer,
     indexer: PREVIEW.indexer,
     startedAt,

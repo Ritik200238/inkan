@@ -13,11 +13,11 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import type { Logger } from 'pino';
 import * as Rx from 'rxjs';
 
-import { encodeCoinPublicKey } from '@midnight-ntwrk/compact-runtime';
-import { ttlOneHour } from '@midnight-ntwrk/midnight-js-utils';
-import type { FinalizedTxData } from '@midnight-ntwrk/midnight-js-types';
+import { ContractState, encodeCoinPublicKey } from '@midnight-ntwrk/compact-runtime';
+import { nativeToken } from '@midnight-ntwrk/midnight-js-protocol/v9';
 
 import {
   CurrencyFlag,
@@ -29,7 +29,16 @@ import {
   type InvoiceTerms,
 } from '../src/index.js';
 import { randomBytes32, toHex } from '../src/util.js';
-import { addressesOf, type WalletContext } from './lib/wallet.js';
+import { nightBalances, transferNight, type WalletContext } from './lib/wallet.js';
+
+/** The part of a finalized transaction a receipt records. */
+export type TxReceipt = {
+  txHash: string;
+  txId: string;
+  blockHeight: number;
+  blockTimestamp: number;
+  status: string;
+};
 
 /** What the host process hands to a run. */
 export type Session = {
@@ -39,14 +48,12 @@ export type Session = {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   deployed: any;
   address: string;
-  walletProvider: { getCoinPublicKey(): string };
-  deployReceipt: FinalizedTxData;
-  night: string;
+  deployReceipt: TxReceipt;
   payer: string;
   indexer: string;
   startedAt: string;
   repoRoot: string;
-  logger: { info(m: string): void; warn(m: string): void; error(m: string): void };
+  logger: Logger;
 };
 
 type Receipt = {
@@ -61,6 +68,18 @@ type Receipt = {
   /** Pages where anyone can look this transaction up without trusting us. */
   explorers: { explorer: string; url: string }[];
 };
+
+/** The receipt fields of a midnight-js finalized-transaction record. */
+const receiptOf = (pub: TxReceipt & { status: unknown }): TxReceipt => ({
+  txHash: pub.txHash,
+  txId: pub.txId,
+  blockHeight: pub.blockHeight,
+  blockTimestamp: pub.blockTimestamp,
+  status: String(pub.status),
+});
+
+const hexToBytes = (hex: string): Uint8Array =>
+  Uint8Array.from(hex.match(/../g) ?? [], (b) => Number.parseInt(b, 16));
 
 // Explorer URL shapes were checked by hand against a real Preview transaction on
 // 2026-10-19: Midnight Explorer serves /transactions/<hash> (and 404s /tx/),
@@ -118,7 +137,8 @@ const publicText = (value: unknown): string =>
   });
 
 export default async function runFlow(s: Session): Promise<void> {
-  const { ctx, providers, deployed, address, logger, night } = s;
+  const { ctx, providers, deployed, address, logger } = s;
+  const privateStates = providers.privateStateProvider.forContract(address);
   const receipts: Receipt[] = [];
   let paid = false;
   let payNote = '';
@@ -136,8 +156,9 @@ export default async function runFlow(s: Session): Promise<void> {
       indexer: s.indexer,
       contract: {
         source: 'contracts/midnight/inkan/src/inkan.compact',
-        language: 'Compact 0.23',
-        toolchain: '0.31.1',
+        language: 'Compact 0.28',
+        toolchain: '0.36.1',
+        ledger: '9',
       },
       steps: receipts,
       notRun: paid || payNote === '' ? [] : [{ step: 'pay', reason: payNote }],
@@ -159,7 +180,7 @@ export default async function runFlow(s: Session): Promise<void> {
    * about the chain and not about what this process believed it had done. Written
    * after every step, so a failure part-way keeps the transactions that landed.
    */
-  const record = (step: string, circuit: string, tx: FinalizedTxData, effect: string): void => {
+  const record = (step: string, circuit: string, tx: TxReceipt, effect: string): void => {
     receipts.push({
       step,
       circuit,
@@ -175,10 +196,12 @@ export default async function runFlow(s: Session): Promise<void> {
     writeReceipts();
   };
 
+  // midnight-js 5 serves state as bytes tagged with a ledger era; it is decoded
+  // here with this package's own runtime, the copy the contract was compiled with.
   const readLedger = async () => {
-    const state = await providers.publicDataProvider.queryContractState(address);
-    assertOk(state !== null, 'the indexer does not know this contract');
-    return ledger(state.data);
+    const read = await providers.publicDataProvider.queryContractState(address);
+    assertOk(read !== null, 'the indexer does not know this contract');
+    return ledger(read.contractState.deserialize({ v9: ContractState }).data);
   };
 
   // The salt is read from the ledger rather than remembered, so a joined contract
@@ -191,7 +214,7 @@ export default async function runFlow(s: Session): Promise<void> {
   const buyerSecret = randomBytes32();
   const sellerKey = pureCircuits.derivePartyKeyWith(instanceSalt, sellerSecret);
   const buyerKey = pureCircuits.derivePartyKeyWith(instanceSalt, buyerSecret);
-  const payoutKey = encodeCoinPublicKey(s.walletProvider.getCoinPublicKey());
+  const payoutKey = encodeCoinPublicKey(ctx.provider.getCoinPublicKey());
 
   // Circuits read their openings from private state rather than taking them as
   // arguments, so they are staged before a call and cleared after it.
@@ -201,15 +224,15 @@ export default async function runFlow(s: Session): Promise<void> {
     body: () => Promise<T>,
   ): Promise<T> => {
     const base = emptyPrivateState(secret);
-    await providers.privateStateProvider.set('inkanPrivateState', opening === undefined ? base : withActive(base, opening));
+    await privateStates.set('inkanPrivateState', opening === undefined ? base : withActive(base, opening));
     try {
       return await body();
     } finally {
-      await providers.privateStateProvider.set('inkanPrivateState', emptyPrivateState(secret));
+      await privateStates.set('inkanPrivateState', emptyPrivateState(secret));
     }
   };
 
-  type Called = { public: FinalizedTxData };
+  type Called = { public: TxReceipt & { status: unknown } };
 
   // ---- 1. create an invoice ----------------------------------------------------
   const terms = sampleTerms(payoutKey);
@@ -247,7 +270,7 @@ export default async function runFlow(s: Session): Promise<void> {
     record(
       'create',
       'createInvoice',
-      created.public,
+      receiptOf(created.public),
       `invoice ${toHex(invoiceId).slice(0, 16)}… status pending; 11 field commitments, tax tag and ` +
         'registration digest recorded; no amount, tax, total or due date in the served state',
     );
@@ -268,7 +291,7 @@ export default async function runFlow(s: Session): Promise<void> {
     record(
       'audit',
       'setAuditAuthorization',
-      audited.public,
+      receiptOf(audited.public),
       'authorization recorded for amount and tax; only the hash of the audit key reaches the chain',
     );
   }
@@ -289,28 +312,22 @@ export default async function runFlow(s: Session): Promise<void> {
     const l = await readLedger();
     assertOk(l.invoiceStatus.lookup(invoiceId2) === InvoiceStatus.cancelled, 'status is not cancelled');
     assertOk(l.auditCounter.lookup(sellerKey) === before - 1n, 'the audit counter did not drop');
-    record('cancel', 'cancelInvoice', cancelled.public, `status pending -> cancelled; seller audit counter ${before} -> ${before - 1n}`);
+    record('cancel', 'cancelInvoice', receiptOf(cancelled.public), `status pending -> cancelled; seller audit counter ${before} -> ${before - 1n}`);
   }
 
   // ---- 4. pay the first invoice ------------------------------------------------
   // Settlement moves a SHIELDED coin, and the faucet pays unshielded NIGHT. If the
   // wallet holds no shielded NIGHT, try to shield some first, and say plainly if
   // that cannot be done rather than skipping the step quietly.
-  const shieldedNow = async () => (await Rx.firstValueFrom(ctx.wallet.state())).shielded?.balances[night] ?? 0n;
+  const shieldedNow = async () => nightBalances(await Rx.firstValueFrom(ctx.wallet.state())).shielded;
   if ((await shieldedNow()) < terms.totalAmount) {
     logger.info(`shielded NIGHT ${await shieldedNow()} is below the invoice total ${terms.totalAmount}; shielding some`);
     try {
-      const { shielded } = await addressesOf(ctx);
-      const recipe = await ctx.wallet.transferTransaction(
-        [{ type: 'shielded', outputs: [{ type: night, receiverAddress: shielded, amount: terms.totalAmount * 2n }] }],
-        { shieldedSecretKeys: ctx.shieldedSecretKeys, dustSecretKey: ctx.dustSecretKey },
-        { ttl: ttlOneHour(), payFees: true },
-      );
-      const signed = await ctx.wallet.signRecipe(recipe, (payload) => ctx.unshieldedKeystore.signData(payload));
-      const id = await ctx.wallet.submitTransaction(await ctx.wallet.finalizeRecipe(signed));
-      logger.info(`shielding transaction ${id}`);
+      // A transfer to the wallet's own shielded address converts unshielded
+      // NIGHT into a shielded coin it can spend.
+      await transferNight(ctx, ctx, logger, { shielded: terms.totalAmount * 2n, unshielded: 0n });
       await Rx.firstValueFrom(
-        ctx.wallet.state().pipe(Rx.filter((st) => (st.shielded?.balances[night] ?? 0n) >= terms.totalAmount), Rx.timeout(600_000)),
+        ctx.wallet.state().pipe(Rx.filter((st) => nightBalances(st).shielded >= terms.totalAmount), Rx.timeout(600_000)),
       );
     } catch (error) {
       payNote = `could not obtain shielded NIGHT: ${error instanceof Error ? error.message : String(error)}`;
@@ -321,8 +338,9 @@ export default async function runFlow(s: Session): Promise<void> {
   if ((await shieldedNow()) >= terms.totalAmount) {
     logger.info('paying: the buyer settles in shielded NIGHT');
     const settlementSalt = randomBytes32();
-    // The native token's colour is thirty-two zero bytes.
-    const payment = { nonce: randomBytes32(), color: new Uint8Array(32), value: terms.totalAmount };
+    // The colour is read from the ledger package rather than written as a constant,
+    // so the coin carries exactly the token the contract compares against.
+    const payment = { nonce: randomBytes32(), color: hexToBytes(nativeToken().raw), value: terms.totalAmount };
     try {
       const pay = await asParty<Called>(buyerSecret, { terms, nonce, settlementSalt }, () =>
         deployed.callTx.payInvoiceShielded(invoiceId, payment, { bytes: payoutKey }, claimedNow()),
@@ -336,7 +354,7 @@ export default async function runFlow(s: Session): Promise<void> {
       record(
         'pay',
         'payInvoiceShielded',
-        pay.public,
+        receiptOf(pay.public),
         'status pending -> paid; a shielded coin moved buyer -> seller inside the same transaction; ' +
           'the settlement anchor is recorded and the amount appears nowhere in public state',
       );

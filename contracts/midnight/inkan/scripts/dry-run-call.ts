@@ -20,7 +20,7 @@ import { findDeployedContract } from '@midnight-ntwrk/midnight-js-contracts';
 import { indexerPublicDataProvider } from '@midnight-ntwrk/midnight-js-indexer-public-data-provider';
 import { levelPrivateStateProvider } from '@midnight-ntwrk/midnight-js-level-private-state-provider';
 import { NodeZkConfigProvider } from '@midnight-ntwrk/midnight-js-node-zk-config-provider';
-import { setNetworkId } from '@midnight-ntwrk/midnight-js-network-id';
+import { ContractState } from '@midnight-ntwrk/compact-runtime';
 
 import {
   CurrencyFlag,
@@ -42,8 +42,6 @@ const STOP = 'DRY_RUN_REACHED_PROVING';
 
 const address = process.env.INKAN_CONTRACT_ADDRESS?.trim();
 if (address === undefined || address === '') throw new Error('set INKAN_CONTRACT_ADDRESS');
-
-setNetworkId('preview');
 
 const MICRO = 1_000_000n;
 const terms: InvoiceTerms = {
@@ -69,13 +67,15 @@ const terms: InvoiceTerms = {
   buyerPayout: randomBytes32(),
 };
 
-const zkConfigProvider = new NodeZkConfigProvider<string>(ZK_DIR);
+const zkConfigProvider = new NodeZkConfigProvider<string>(ZK_DIR, { verify: 'require' });
 const stop = async (): Promise<never> => {
   throw new Error(STOP);
 };
 // A wallet and a prover that do nothing but stop the run. Reaching them proves
-// the call was built.
+// the call was built. midnight-js 5 checks before an operation starts that every
+// provider serves the network's ledger era, so each stub declares ledger 9.
 const wallet = {
+  supportedEras: ['v9'] as const,
   getCoinPublicKey: () => '0'.repeat(64),
   getEncryptionPublicKey: () => '0'.repeat(64),
   balanceTx: stop,
@@ -90,16 +90,16 @@ const providers = {
   }),
   publicDataProvider: indexerPublicDataProvider(INDEXER, INDEXER_WS),
   zkConfigProvider,
-  proofProvider: { proveTx: stop },
+  proofProvider: { supportedEras: ['v9'] as const, proveTx: stop },
   walletProvider: wallet,
   midnightProvider: wallet,
+  config: { networkId: 'preview', ttlSeconds: 3600 },
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
 } as any;
 
-providers.privateStateProvider.setContractAddress(address);
-const state = await providers.publicDataProvider.queryContractState(address);
-if (state === null) throw new Error('the indexer does not know this contract');
-const salt = ledger(state.data).instanceSalt;
+const read = await providers.publicDataProvider.queryContractState(address);
+if (read === null) throw new Error('the indexer does not know this contract');
+const salt = ledger(read.contractState.deserialize({ v9: ContractState }).data).instanceSalt;
 console.log('read the contract state; instance salt is', salt.length, 'bytes');
 
 const secret = randomBytes32();
@@ -114,7 +114,7 @@ const deployed = await findDeployedContract(providers, {
 });
 console.log('joined the contract');
 
-await providers.privateStateProvider.set(
+await providers.privateStateProvider.forContract(address).set(
   'inkanPrivateState',
   withActive(secretState, { terms, nonce: randomBytes32() }),
 );
