@@ -8,8 +8,8 @@
   "main": "./dist/src/index.js",
   "types": "./dist/src/index.d.ts",
   "scripts": {
-    "compact": "compact compile src/inkan.compact build",
-    "compact:fast": "compact compile --skip-zk src/inkan.compact build",
+    "compact": "compact compile src/inkan.compact build-zk && compact compile src/test-yen.compact build-yen-zk",
+    "compact:fast": "compact compile --skip-zk src/inkan.compact build && compact compile --skip-zk src/test-yen.compact build-yen",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "test:mutation": "node scripts/mutation.mjs",

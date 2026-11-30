@@ -1,0 +1,60 @@
+// tJPY .. a shielded test token for paying Inkan invoices on test networks.
+//
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Inkan contributors
+//
+// Inkan settles an invoice in the shielded token its terms name. NIGHT cannot be
+// that token: it is unshielded (`concepts/dual-component-tokenomics.mdx`,
+// `concepts/keys-and-addresses.mdx`). There is no shielded stablecoin on Preview
+// or Preprod to point an invoice at, so this contract mints one for testing.
+//
+// It is a faucet and says so. Anyone may mint up to the per-call cap to their
+// own shielded address. The coins are worthless by construction: one unit stands
+// for one yen only so that the tax arithmetic in an invoice reads naturally.
+// Inkan itself never mints, holds or prices anything.
+//
+// The minting pattern follows the Compact standard library
+// (`compact/standard-library/exports.md`, `mintShieldedToken`, `tokenType`).
+
+pragma language_version 0.28;
+
+import CompactStandardLibrary;
+
+// Ten million units (¥10,000,000) per call: enough for any test invoice,
+// small enough that nobody mistakes this for a supply.
+export circuit MINT_CAP(): Uint<64> { return 10000000; }
+
+// The domain separator that, with this contract's address, fixes the token type.
+export pure circuit domain(): Bytes<32> { return pad(32, "inkan:test-jpy:v1"); }
+
+// Public bookkeeping: how many mints, and how many units in all.
+export ledger mints: Counter;
+export ledger supply: Uint<128>;
+
+// A fresh 32-byte nonce per mint, supplied by the caller's own software. Two
+// coins with the same nonce would collide, so it must be random.
+witness mintNonce(): Bytes<32>;
+
+// The token type of tJPY on a deployment is `tokenType(domain(), <its address>)`.
+// An invoice payable in tJPY puts that value in its `currency` term. It is
+// computed off chain with ledger-v9's `rawTokenType`, the same derivation, so
+// reading it costs no transaction; `test/test-yen.test.ts` pins the two together.
+
+// Mint test yen to the caller's own shielded address.
+//
+// `ownPublicKey()` is used here only as the destination, never to authorise:
+// a caller who lies about it sends the coins somewhere they cannot spend.
+export circuit mint(amount: Uint<64>): [] {
+  const value = disclose(amount);
+  assert(value > 0, "tjpy: amount must be positive");
+  assert(value <= MINT_CAP(), "tjpy: amount exceeds the per-call cap");
+
+  mintShieldedToken(
+    domain(),
+    value,
+    disclose(mintNonce()),
+    left<ZswapCoinPublicKey, ContractAddress>(ownPublicKey())
+  );
+  mints.increment(1);
+  supply = (supply + value) as Uint<128>;
+}

@@ -18,6 +18,8 @@ contracts/**/build/
 # the proving keys alone run to hundreds of megabytes. `build/` is the fast
 # compile the tests use; `build-zk/` is the full compile with keys.
 contracts/midnight/**/build-zk/
+contracts/midnight/**/build-yen/
+contracts/midnight/**/build-yen-zk/
 contracts/midnight/**/dist/
 contracts/midnight/**/node_modules/
 # Local private state: these hold the openings that make an invoice provable.
@@ -36,3 +38,6 @@ contracts/midnight/**/scripts/.stop
 contracts/midnight/**/scripts/flow.run-*.ts
 contracts/midnight/**/midnight-level-db/
 docs/deck/png/
+
+# ZK artifacts for the interface, produced by scripts/midnight-artifacts.sh
+public/zk/
