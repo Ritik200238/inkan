@@ -20,7 +20,9 @@ import {
   bytes32,
   create,
   deploy,
+  expectThrows,
   led,
+  ZERO32,
 } from './harness.js';
 
 describe('party keys', () => {
@@ -55,5 +57,17 @@ describe('party keys', () => {
     expect(toHex(k1)).toBe(toHex(pureCircuits.derivePartyKeyWith(bytes32(0x0a), SELLER_SECRET)));
     expect(toHex(k2)).toBe(toHex(pureCircuits.derivePartyKeyWith(bytes32(0x0b), SELLER_SECRET)));
     expect(toHex(k1)).not.toBe(toHex(k2));
+  });
+});
+
+describe('deployment', () => {
+  it('refuses a zero instance salt, which would give every zero-salted deployment the same party keys', async () => {
+    // The salt is sealed, so a zero salt could never be corrected after deployment.
+    await expectThrows(async () => await deploy(SELLER_SECRET, ZERO32), 'instance salt must be non-zero');
+  });
+
+  it('records the salt it was given, sealed for the life of the deployment', async () => {
+    const d = await deploy(SELLER_SECRET, INSTANCE_SALT);
+    expect(toHex(led(d).instanceSalt)).toBe(toHex(INSTANCE_SALT));
   });
 });
