@@ -1,95 +1,106 @@
 'use client';
 
+// The handbook: how to use Inkan on Midnight Preview, step by step.
+//
+// SPDX-License-Identifier: Apache-2.0
+
 import Link from 'next/link';
 import {
   ArrowLeft,
-  Wallet,
+  Coins,
   FilePlus,
-  CreditCard,
-  Receipt,
-  ShieldCheck,
-  AlertTriangle,
-  HelpCircle,
-  Globe,
+  KeyRound,
+  Link2,
   Lock,
-  Monitor,
+  Scale,
+  ShieldCheck,
+  Wallet,
+  Calculator,
+  Eye,
+  Undo2,
 } from 'lucide-react';
 
 const steps = [
   {
     icon: Wallet,
-    title: '1. Connect Your Wallet',
+    title: '1. Set up a wallet on Preview',
     description:
-      'Install a wallet browser extension. Click "Connect Wallet" in the top-right corner and approve the connection request.',
+      'Install Lace and switch it to the Preview network. Request tNIGHT from the Preview faucet (faucet.preview.midnight.network) and register it for DUST in Lace: DUST pays every transaction fee, and it accrues from registered NIGHT.',
+  },
+  {
+    icon: KeyRound,
+    title: '2. Connect and unlock',
+    description:
+      'Connect Lace from the account page and choose a password. It encrypts your Inkan key and your invoices’ openings in this browser. Your Inkan ID, shown once you are unlocked, is what a seller needs to invoice you; it is derived from a secret this browser holds, not from your wallet address.',
+  },
+  {
+    icon: Coins,
+    title: '3. Get test yen',
+    description:
+      'Invoices are paid in tJPY, a shielded test token with no value, one unit per yen. Press “Mint” in the account panel to mint some to your wallet’s shielded address. NIGHT cannot pay an invoice, because NIGHT is unshielded.',
   },
   {
     icon: FilePlus,
-    title: '2. Create an Invoice',
+    title: '4. Issue an invoice',
     description:
-      'Navigate to "Create Invoice" from the sidebar. Fill in the buyer\'s address, amount in credits, description, and due date, then submit. A zero-knowledge proof will be generated automatically.',
+      'Enter the buyer’s Inkan ID, the net at each rate, how to round the tax, your registration number and a due date. The proof checks the tax rules before anything is recorded; the chain receives only commitments.',
   },
   {
-    icon: CreditCard,
-    title: '3. Pay an Invoice',
+    icon: Link2,
+    title: '5. Send the link',
     description:
-      'Open a received invoice from the "Invoices" page. Review details and click "Pay". Payment is a single private step: a shielded coin moves to the seller inside the transaction that marks the invoice paid, and a settlement commitment is recorded.',
+      'Send the buyer the share link. The invoice’s opening is in the part of the link after #, which browsers never send to a server. The buyer’s page checks it against the chain before showing a figure.',
   },
   {
     icon: ShieldCheck,
-    title: '4. Generate Audit Package',
+    title: '6. Pay',
     description:
-      'Go to "/audit" → choose your invoice → pick fields (scopes), set expiry, then generate. The encrypted envelope contains audit_key_hash, scopes_bitmask, expiry, and the ciphertext of the filtered invoice data. After generating, click "Submit On-chain Authorization" to register the audit key on-chain. Important: the invoice must be in PENDING (unspent) state to submit authorization.',
+      'The buyer pays the exact total in tJPY. The contract receives the coin and forwards it to the seller in the same transaction, and the invoice is marked paid.',
   },
   {
-    icon: Receipt,
-    title: '5. Verify Package',
+    icon: Eye,
+    title: '7. Authorise an auditor',
     description:
-      'Paste the package JSON + audit key in the validator. The app runs five-phase trustless verification: expiry & cipher hash → invoice_hash match on-chain → audit authorization presence & scope match → chain anchors present → recompute field commitments (R1–R5) and compare to on-chain cache.',
+      'On a paid or open invoice, enter the auditor’s key hash (they generate it on the verify page), choose the fields, and set an expiry. Download the disclosure package and give it to them. They check it on the verify page with no wallet.',
   },
 ];
 
 const faqs = [
   {
     icon: Lock,
-    question: 'How is my data kept private?',
+    question: 'What does the chain see?',
     answer:
-      'All invoice data is encrypted client-side using AES-GCM with a master key derived from your wallet signature. On-chain, the contract holds only commitments and checks zero-knowledge proofs, so invoice details are never publicly visible.',
+      'For each invoice: its id, two pseudonymous party keys, its status and commitments. Across the deployment: how many invoices were issued, paid and cancelled. Never an amount, a due date, a registration number or a payout address.',
   },
   {
-    icon: Globe,
-    question: 'Which network does this run on?',
+    icon: Calculator,
+    question: 'How is the tax checked?',
     answer:
-      'Midnight Preview, a public test network. Contract 15efb99ca21bb255b0f12a1de56c0519d3f98e95c4e1e4f341aea8fa0f4ec2a8. Test tokens have no real monetary value.',
+      'A qualified invoice may carry a 10% group and an 8% group. Each group’s tax must be within one yen of net × rate, so it is rounded once, and the groups must add up to the invoice’s amount and tax. Any other rate is refused.',
   },
   {
-    icon: Monitor,
-    question: 'Which browsers are supported?',
+    icon: Scale,
+    question: 'Which rounding should I choose?',
     answer:
-      'Any modern browser that supports a wallet extension. Chrome and Brave are recommended.',
+      'Whichever your books use. The rules allow rounding each rate’s tax down, up or to nearest, once per invoice; the contract accepts all three.',
   },
   {
-    icon: Wallet,
-    question: 'Which wallets are supported?',
+    icon: Undo2,
+    question: 'Can I take an auditor’s access back?',
     answer:
-      'Wallet support is moving to Lace, the Midnight wallet. Until that lands, the interface is not connected to the Midnight contract.',
+      'Yes: revoke their grant on the invoice page. Their check then finds no authorisation on the chain. Revoking cannot make them forget values they were already given.',
   },
   {
-    icon: AlertTriangle,
-    question: 'What happens if payment marking fails?',
+    icon: KeyRound,
+    question: 'What if I clear my browser data?',
     answer:
-      'The payment uses a two-step process. If the credit transfer succeeds but the status update fails, your credits have already been transferred. You can retry the marking step or contact the seller for manual resolution.',
+      'Your Inkan key and your invoices’ openings live only in this browser, encrypted. Clearing site data removes them, and the invoices on the chain can no longer be acted on from here. Keep the share links you sent: they hold each invoice’s opening.',
   },
   {
-    icon: HelpCircle,
-    question: 'Can I cancel an invoice after it is paid?',
+    icon: Coins,
+    question: 'Is any of this real money?',
     answer:
-      'No. Once an invoice is marked as paid on-chain, it is a final state and cannot be reversed. Only pending invoices can be cancelled, and only by the seller.',
-  },
-  {
-    icon: ShieldCheck,
-    question: 'Why can\'t I submit on-chain authorization?',
-    answer:
-      'On-chain authorization can only be submitted for PENDING (unspent) invoices. Once a record is spent — paid or cancelled — the contract will reject the request. Generate your audit package and submit authorization before the invoice is paid or cancelled.',
+      'No. Preview is a test network: tNIGHT, DUST and tJPY have no value. The contract does not mint or price anything; tJPY is a separate faucet contract that exists only so invoices on a test network can be paid.',
   },
 ];
 
@@ -110,7 +121,7 @@ export default function HandbookPage() {
       <div className="surface-card p-6 md:p-8">
         <h2 className="mb-1 text-lg font-semibold text-primary-900">Quick Start Guide</h2>
         <p className="mb-6 text-sm text-primary-500">
-          Follow these steps to start using Inkan
+          From a fresh wallet to an audited, paid invoice on Midnight Preview
         </p>
 
         <div className="space-y-5">

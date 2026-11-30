@@ -2,9 +2,9 @@
 
 import { usePathname } from 'next/navigation';
 import { useTranslations } from 'next-intl';
-import WalletConnectButtonV2 from '@/components/wallet-connect-button-v2';
+import { useMidnight } from '@/components/midnight/midnight-provider';
 import LanguageSwitcher from '@/components/language-switcher';
-import { Bell, Menu } from 'lucide-react';
+import { Menu } from 'lucide-react';
 import { useSidebar } from '@/components/sidebar-context';
 import { locales, type Locale } from '@/i18n/config';
 
@@ -22,31 +22,18 @@ type PageTitleKeys = {
 };
 
 const pageTitleKeys: Record<string, PageTitleKeys> = {
-  '/': { titleKey: 'dashboard.welcome' },
-  '/dashboard': { titleKey: 'dashboard.title' },
-  '/invoices': { titleKey: 'invoice.list.title' },
-  '/invoices/create': { titleKey: 'invoice.create.title' },
-  '/invoice/create': { titleKey: 'invoice.create.title' },
-  '/receipts': { titleKey: 'receipt.title' },
-  '/audit': { titleKey: 'audit.center.title' },
-  '/audit/verify': { titleKey: 'audit.verify.title' },
-  '/disputes': { titleKey: 'dispute.title' },
-  '/settings': { titleKey: 'settings.title' },
+  '/': { titleKey: 'midnight.titles.account' },
+  '/dashboard': { titleKey: 'midnight.titles.account' },
+  '/invoices/create': { titleKey: 'midnight.titles.create' },
+  '/verify': { titleKey: 'midnight.titles.verify' },
   '/docs': { titleKey: 'nav.documentation' },
 };
 
 function resolvePageTitleKeys(pathname: string): PageTitleKeys {
   if (pageTitleKeys[pathname]) return pageTitleKeys[pathname];
-  if (
-    (pathname.startsWith('/invoices/') && pathname !== '/invoices/create') ||
-    (pathname.startsWith('/invoice/') && pathname !== '/invoice/create')
-  ) {
-    return { titleKey: 'invoice.detail.title' };
-  }
-  if (pathname.startsWith('/disputes/')) {
-    return { titleKey: 'dispute.title' };
-  }
-  return { titleKey: 'dashboard.title' };
+  if (pathname.startsWith('/invoices/')) return { titleKey: 'midnight.titles.invoice' };
+  if (pathname.startsWith('/docs')) return { titleKey: 'nav.documentation' };
+  return { titleKey: 'midnight.titles.account' };
 }
 
 export default function Header() {
@@ -73,13 +60,23 @@ export default function Header() {
       <div className="flex items-center gap-3">
         <LanguageSwitcher />
 
-        <button className="relative cursor-pointer rounded-lg p-2 text-primary-500 transition-colors hover:bg-primary-100/70 hover:text-primary-700">
-          <Bell className="h-5 w-5" />
-          <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-accent-500" />
-        </button>
-
-        <WalletConnectButtonV2 />
+        <WalletChip />
       </div>
     </header>
+  );
+}
+
+function WalletChip() {
+  const t = useTranslations('nav');
+  const { phase, address } = useMidnight();
+  const short = address ? `${address.slice(0, 14)}…${address.slice(-4)}` : null;
+  return (
+    <span
+      className="hidden items-center gap-2 rounded-xl border border-primary-200 px-3 py-1.5 text-xs text-primary-700 sm:inline-flex"
+      title={address ?? undefined}
+    >
+      <span className={phase === 'ready' ? 'h-2 w-2 rounded-full bg-accent-500' : 'h-2 w-2 rounded-full bg-primary-300'} aria-hidden />
+      {short ?? t(`wallet_${phase}`)}
+    </span>
   );
 }

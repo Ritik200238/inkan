@@ -1,5 +1,6 @@
-'use client';
+import { redirect } from 'next/navigation';
 
-import CreateInvoicePage from '@/app/[locale]/(app)/invoices/create/page';
-
-export default CreateInvoicePage;
+// Kept so older links keep working.
+export default function Page({ params }: { params: { locale: string } }) {
+  redirect(`/${params.locale}/invoices/create`);
+}
