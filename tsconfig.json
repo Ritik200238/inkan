@@ -4,6 +4,12 @@
     "paths": {
       "@/*": [
         "./*"
+      ],
+      "@inkan/contract/*": [
+        "./contracts/midnight/inkan/src/*"
+      ],
+      "@inkan/contract-build/*": [
+        "./contracts/midnight/inkan/build/contract/*"
       ]
     },
     "target": "es2020",
@@ -17,13 +23,12 @@
     "strict": true,
     "noEmit": true,
     "module": "esnext",
-    "moduleResolution": "node",
+    "moduleResolution": "bundler",
     "resolveJsonModule": true,
     "isolatedModules": true,
     "jsx": "preserve",
     "incremental": true,
     "types": [
-      "vitest/globals",
       "node"
     ],
     "esModuleInterop": true,
@@ -40,6 +45,11 @@
     ".next/types/**/*.ts"
   ],
   "exclude": [
+    "contracts/midnight/inkan/build-zk",
+    "contracts/midnight/inkan/build-yen-zk",
+    "contracts/midnight/inkan/node_modules",
+    "contracts/midnight/inkan/scripts",
+    "contracts/midnight/inkan/test",
     "node_modules"
   ]
 }
