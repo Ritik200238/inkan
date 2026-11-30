@@ -12,9 +12,6 @@
 //   * the parties' own machines hold the openings (the terms and their salts) and
 //     supply them to a circuit as witnesses.
 //
-// The ledger map names match the ones the application's read layer uses
-// (`invoiceStatus`, `invoiceRegistry`, and so on), so one thing has one name.
-//
 // WHAT IS PRIVATE
 // ---------------
 // Amount, tax, total, due date, currency, line-item and memo digests, order
@@ -23,24 +20,30 @@
 // ledger stores a commitment to the whole of it plus eleven per-field
 // commitments, which is what makes selective disclosure possible later.
 //
+// WHAT IS PUBLIC
+// --------------
+// Per invoice: its identifier, the two pseudonymous party keys, its status and
+// the digests above. Across the deployment: three counters (issued, paid,
+// cancelled). There is no per-seller count, because a count under a stable key
+// is the seller's invoice volume, published.
+//
 // WHAT HAS NO EQUIVALENT, AND WHAT STANDS IN
 // ------------------------------------------
 // * Compact has no division, no modulo and no bitwise operators; arithmetic is
 //   add, subtract and multiply (`compact/reference/compact-reference.mdx`,
-//   "Binary arithmetic expressions"). The rule "tax = net * rate / 10000" is
-//   therefore stated as the equivalent product `tax * 10000 = net * rate`, which
-//   is exact for every input; dividing first would only agree with the true tax
-//   when the net is a multiple of 10000.
-// * The audit scope travels off chain as a u64 bitmask. A bitmask cannot be tested here, so
-//   the ledger holds a nine-slot Boolean vector in the same bit order and the
-//   application converts at the boundary.
+//   "Binary arithmetic expressions"). "tax = net * rate / 10000, rounded once"
+//   is therefore stated as a bound on products; see `taxRoundedOnce`.
+// * The audit scope travels off chain as a list of field names. The ledger holds
+//   an eleven-slot Boolean vector in a fixed order, and `disclosure.ts` converts
+//   at the boundary.
 // * A caller cannot be identified by the address that signed. Identity is a
 //   hash of a 32-byte secret the user holds, never `ownPublicKey()`, which is a
 //   prover-claimed value (`compact/smart-contract-security.mdx`, "Do not use
 //   ownPublicKey() for verification of the caller").
-// * Every time taken from the caller (`currentTime`, `paidAt`) is a claim, because the language can compare against the block's clock
-//   but cannot read it. Each claim is bounded against the block so it can be
-//   neither in the future nor more than an hour stale.
+// * Every time taken from the caller (`currentTime`, `paidAt`) is a claim,
+//   because the language can compare against the block's clock but cannot read
+//   it. Each claim is bounded against the block so it can be neither in the
+//   future nor more than an hour stale.
 
 pragma language_version 0.28;
 
@@ -53,51 +56,39 @@ import CompactStandardLibrary;
 // purpose can never be replayed as another. The version suffix lets a future
 // revision change a derivation without colliding with values already on chain.
 // ---------------------------------------------------------------------------
-export circuit tagParty(): Bytes<32> { return pad(32, "alpaca:party:v1"); }
-export circuit tagInvoiceId(): Bytes<32> { return pad(32, "alpaca:invoice-id:v1"); }
-export circuit tagFieldRoot(): Bytes<32> { return pad(32, "alpaca:field-root:v1"); }
-export circuit tagFieldSalt(): Bytes<32> { return pad(32, "alpaca:field-salt:v1"); }
-export circuit tagJct(): Bytes<32> { return pad(32, "alpaca:jct-reg:v1"); }
-export circuit tagPayment(): Bytes<32> { return pad(32, "alpaca:payment:v1"); }
-export circuit tagRules(): Bytes<32> { return pad(32, "alpaca:rules:v2"); }
+export circuit tagParty(): Bytes<32> { return pad(32, "inkan:party:v1"); }
+export circuit tagInvoiceId(): Bytes<32> { return pad(32, "inkan:invoice-id:v1"); }
+export circuit tagFieldRoot(): Bytes<32> { return pad(32, "inkan:field-root:v1"); }
+export circuit tagFieldSalt(): Bytes<32> { return pad(32, "inkan:field-salt:v1"); }
+export circuit tagJct(): Bytes<32> { return pad(32, "inkan:jct-reg:v1"); }
+export circuit tagPayment(): Bytes<32> { return pad(32, "inkan:payment:v1"); }
+export circuit tagRules(): Bytes<32> { return pad(32, "inkan:rules:v1"); }
+export circuit tagAuditGrant(): Bytes<32> { return pad(32, "inkan:audit-grant:v1"); }
 
 // One tag per committed field. The tag keeps a value committed as `amount` from
 // ever verifying as `tax`, even when the two are numerically equal.
-export circuit tagFieldAmount(): Bytes<32> { return pad(32, "alpaca:f:amount:v1"); }
-export circuit tagFieldTax(): Bytes<32> { return pad(32, "alpaca:f:tax:v1"); }
-export circuit tagFieldDueDate(): Bytes<32> { return pad(32, "alpaca:f:due:v1"); }
-export circuit tagFieldBuyer(): Bytes<32> { return pad(32, "alpaca:f:buyer:v1"); }
-export circuit tagFieldSeller(): Bytes<32> { return pad(32, "alpaca:f:seller:v1"); }
-export circuit tagFieldCurrency(): Bytes<32> { return pad(32, "alpaca:f:currency:v1"); }
-export circuit tagFieldItems(): Bytes<32> { return pad(32, "alpaca:f:items:v1"); }
-export circuit tagFieldMemo(): Bytes<32> { return pad(32, "alpaca:f:memo:v1"); }
-export circuit tagFieldOrderId(): Bytes<32> { return pad(32, "alpaca:f:order:v1"); }
-export circuit tagFieldTaxTag(): Bytes<32> { return pad(32, "alpaca:f:tax-tag:v1"); }
-export circuit tagFieldJctReg(): Bytes<32> { return pad(32, "alpaca:f:jct-reg:v1"); }
+export circuit tagFieldAmount(): Bytes<32> { return pad(32, "inkan:f:amount:v1"); }
+export circuit tagFieldTax(): Bytes<32> { return pad(32, "inkan:f:tax:v1"); }
+export circuit tagFieldDueDate(): Bytes<32> { return pad(32, "inkan:f:due:v1"); }
+export circuit tagFieldBuyer(): Bytes<32> { return pad(32, "inkan:f:buyer:v1"); }
+export circuit tagFieldSeller(): Bytes<32> { return pad(32, "inkan:f:seller:v1"); }
+export circuit tagFieldCurrency(): Bytes<32> { return pad(32, "inkan:f:currency:v1"); }
+export circuit tagFieldItems(): Bytes<32> { return pad(32, "inkan:f:items:v1"); }
+export circuit tagFieldMemo(): Bytes<32> { return pad(32, "inkan:f:memo:v1"); }
+export circuit tagFieldOrderId(): Bytes<32> { return pad(32, "inkan:f:order:v1"); }
+export circuit tagFieldTaxTag(): Bytes<32> { return pad(32, "inkan:f:tax-tag:v1"); }
+export circuit tagFieldJctReg(): Bytes<32> { return pad(32, "inkan:f:jct-reg:v1"); }
 
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
 
-// The nine values are, in order, the application's invoice statuses, so the
-// application's `InvoiceStatus` enum maps one to one. `expired` is carried for
-// that reason; no circuit sets it.
+// Every status a circuit can set. Nothing else is declared, so nothing on the
+// ledger can claim a state the contract has no way to reach.
 export enum InvoiceStatus {
   pending,
   paid,
-  cancelled,
-  expired,
-  disputed,
-  resolvedCancelled,
-  resolvedPaid,
-  escrowed,
-  refunded
-}
-
-// The currency flag: 0 is the native token, 1 the test stablecoin.
-export enum CurrencyFlag {
-  credits,
-  usdcx
+  cancelled
 }
 
 // One consumption-tax rate slot. An unused slot has rate 0, net 0 and tax 0.
@@ -121,6 +112,10 @@ export struct InvoiceTerms {
   totalAmount: Uint<64>,
   dueDate: Uint<64>,
   orderId: Bytes<32>,
+  // The shielded token the invoice is payable in, as its token type (the coin
+  // "color"). NIGHT is unshielded (`concepts/dual-component-tokenomics.mdx`), so
+  // it cannot be this; a shielded stablecoin, or on a test network the tJPY
+  // token from `src/test-yen.compact`, can.
   currency: Bytes<32>,
   itemsHash: Bytes<32>,
   memoHash: Bytes<32>,
@@ -133,9 +128,8 @@ export struct InvoiceTerms {
   // and no tax tag is stored.
   isJct: Boolean,
   taxGroups: TaxGroups,
-  // The registration number ("T" number), zero when there is none.
+  // The registration number ("T" number) without its "T", zero when there is none.
   jctNumber: Uint<64>,
-  currencyFlag: CurrencyFlag,
   // Where each side is paid, as Zswap coin public keys. They are inside the
   // committed terms so a payment cannot be redirected after issuance; nothing
   // else could bind them.
@@ -173,12 +167,13 @@ export struct FieldCommitments {
   jctReg: Bytes<32>
 }
 
-// An auditor's permission to see specific fields of one invoice until a date.
-// `scopes` is the off-chain bitmask unpacked: slot 0 is bit 1 (amount) and slot 8 is
-// bit 9 (order id).
+// One auditor's permission to see specific fields of one invoice until a date.
+// Slot i of `scopes` is entry i of `DISCLOSABLE` in `disclosure.ts`: the nine
+// plain fields, then the tax breakdown, then the registration number.
 export struct AuditAuthorization {
+  invoiceId: Bytes<32>,
   auditKeyHash: Bytes<32>,
-  scopes: Vector<9, Boolean>,
+  scopes: Vector<11, Boolean>,
   expiresAt: Uint<64>,
   issuer: Bytes<32>
 }
@@ -199,11 +194,13 @@ export circuit MAX_INVOICE_AMOUNT(): Uint<64> { return 1000000000000000; }
 // honest caller needs more.
 export circuit TIMESTAMP_WINDOW(): Uint<64> { return 3600; }
 
+// Rates are in basis points, so a rate of 10000 is 100%.
+export circuit BPS(): Uint<64> { return 10000; }
+
 // ---------------------------------------------------------------------------
 // Ledger
 //
-// Nothing here holds an amount, a due date or
-// a payout address.
+// Nothing here holds an amount, a due date or a payout address.
 // ---------------------------------------------------------------------------
 
 // Immutable per-deployment salt, mixed into every party key so one secret gives
@@ -213,18 +210,21 @@ export sealed ledger instanceSalt: Bytes<32>;
 export ledger invoiceRegistry: Map<Bytes<32>, Bytes<32>>;
 export ledger invoiceStatus: Map<Bytes<32>, InvoiceStatus>;
 export ledger invoiceParties: Map<Bytes<32>, Parties>;
-export ledger invoiceCount: Map<Bytes<32>, Uint<64>>;
 export ledger invoiceCommitment: Map<Bytes<32>, Bytes<32>>;
 export ledger invoiceFieldCommitments: Map<Bytes<32>, FieldCommitments>;
 export ledger invoiceRulesResult: Map<Bytes<32>, Bytes<32>>;
 export ledger invoiceTaxTag: Map<Bytes<32>, Bytes<32>>;
 export ledger invoiceJctReg: Map<Bytes<32>, Bytes<32>>;
-export ledger invoiceArbiter: Map<Bytes<32>, Bytes<32>>;
+// grant key (see `deriveAuditGrantKey`) => that auditor's grant on that invoice.
 export ledger auditAuthorization: Map<Bytes<32>, AuditAuthorization>;
-export ledger auditCounter: Map<Bytes<32>, Uint<64>>;
 // settlement anchor => invoice id, so an auditor can walk from a payment
 // receipt back to the invoice it settled.
 export ledger paymentCommitments: Map<Bytes<32>, Bytes<32>>;
+
+// Deployment-wide totals. They describe the network, never a party.
+export ledger invoicesIssued: Counter;
+export ledger invoicesPaid: Counter;
+export ledger invoicesCancelled: Counter;
 
 // ---------------------------------------------------------------------------
 // Witnesses .. supplied by the local wallet, never transmitted.
@@ -247,7 +247,7 @@ witness settlementSalt(): Bytes<32>;
 constructor(salt: Bytes<32>) {
   // A zero salt would collapse this deployment's party keys onto any other
   // zero-salted deployment. The field is sealed, so a mistake would be permanent.
-  assert(disclose(salt) != default<Bytes<32>>, "alpaca: instance salt must be non-zero");
+  assert(disclose(salt) != default<Bytes<32>>, "inkan: instance salt must be non-zero");
   instanceSalt = disclose(salt);
 }
 
@@ -256,7 +256,7 @@ constructor(salt: Bytes<32>) {
 // ---------------------------------------------------------------------------
 
 // A party's public identity. Stable per user and deployment, as an address
-// is, so a seller's counters and track record accumulate under one key.
+// is.
 //
 // Declared pure and taking the salt explicitly so a wallet can derive the same
 // key off chain: a seller needs a buyer's key to invoice them before any
@@ -276,9 +276,9 @@ circuit callerKey(): Bytes<32> {
 // Refuse a timestamp the block cannot corroborate. A date in the future is
 // refused outright; a stale one is refused beyond the window.
 circuit assertNearBlockTime(t: Uint<64>): [] {
-  assert(blockTimeGte(t), "alpaca: timestamp is in the future");
+  assert(blockTimeGte(t), "inkan: timestamp is in the future");
   assert(!blockTimeGt((t + TIMESTAMP_WINDOW()) as Uint<64>),
-         "alpaca: timestamp is too far in the past");
+         "inkan: timestamp is too far in the past");
 }
 
 // ---------------------------------------------------------------------------
@@ -296,7 +296,7 @@ export pure circuit deriveInvoiceId(sellerKey: Bytes<32>, nonce: Bytes<32>): Byt
 }
 
 // The invoice hash: one commitment over every term that matters, including the
-// ones that bind the payment (total, currency flag, payout addresses).
+// ones that bind the payment (total, token type, payout addresses).
 export pure circuit computeInvoiceHash(frame: TermsFrame, nonce: Bytes<32>): Bytes<32> {
   return persistentCommit<TermsFrame>(frame, nonce);
 }
@@ -304,7 +304,8 @@ export pure circuit computeInvoiceHash(frame: TermsFrame, nonce: Bytes<32>): Byt
 // A per-field salt derived from the invoice nonce and the field's own tag.
 //
 // With one salt for every field, handing an auditor the salt for one field would
-// give them the means to test guesses against all the others. Deriving one salt per field means a disclosure opens exactly one.
+// give them the means to test guesses against all the others. Deriving one salt
+// per field means a disclosure opens exactly one.
 export pure circuit deriveFieldSalt(nonce: Bytes<32>, tag: Bytes<32>): Bytes<32> {
   return persistentHash<Vector<3, Bytes<32>>>([tagFieldSalt(), nonce, tag]);
 }
@@ -320,26 +321,30 @@ export pure circuit commitField(tag: Bytes<32>, value: Bytes<32>, nonce: Bytes<3
   return commitFieldWithSalt(tag, value, deriveFieldSalt(nonce, tag));
 }
 
+// The tax groups committed under an explicit salt, for the same reason as
+// `commitFieldWithSalt`: an auditor granted the tax breakdown is handed this
+// salt and checks the groups against `invoiceTaxTag`.
+export pure circuit commitTaxGroupsWithSalt(groups: TaxGroups, salt: Bytes<32>): Bytes<32> {
+  return persistentCommit<TaxGroups>(groups, salt);
+}
+
 // The tax tag: a commitment to the tax groups. A bare hash of the groups would
 // be easy to guess, because their inputs are round amounts; a salted commitment
 // is not.
 export pure circuit computeTaxTag(groups: TaxGroups, nonce: Bytes<32>): Bytes<32> {
-  return persistentCommit<TaxGroups>(groups, deriveFieldSalt(nonce, tagFieldTaxTag()));
+  return commitTaxGroupsWithSalt(groups, deriveFieldSalt(nonce, tagFieldTaxTag()));
 }
 
 // The registration-number digest, salted from the invoice nonce.
 //
-// It used to be an unsalted hash, on the reasoning that the number is published
-// by the tax authority and so has nothing to hide. That reasoning was backwards.
-// Because every registration number is public, an unsalted digest can be matched
-// against the whole register in one pass: it named the seller of every qualified
-// invoice and linked all of their invoices together. Salted, it opens only for a
-// party who holds the nonce or is handed this field's salt.
+// Every registration number is published by the National Tax Agency, so an
+// unsalted digest could be matched against the whole register in one pass: it
+// would name the seller of every qualified invoice and link all of their
+// invoices together. Salted, it opens only for a party who holds the nonce or is
+// handed this field's salt. It is `commitFieldWithSalt` under the JCT tag, so an
+// auditor checks it with the same circuit as every other field.
 export pure circuit computeJctReg(number: Uint<64>, nonce: Bytes<32>): Bytes<32> {
-  return persistentCommit<Vector<2, Bytes<32>>>(
-    [tagJct(), u64Bytes(number)],
-    deriveFieldSalt(nonce, tagJct())
-  );
+  return commitFieldWithSalt(tagJct(), u64Bytes(number), deriveFieldSalt(nonce, tagJct()));
 }
 
 export pure circuit computeFieldCommitments(
@@ -364,8 +369,8 @@ export pure circuit computeFieldCommitments(
 }
 
 // The eleven commitments folded into one digest. An auditor recomputes the
-// fields they were granted, takes the masked ones from the envelope, and
-// rebuilds this exact root.
+// fields they were granted, takes the masked ones from the ledger, and rebuilds
+// this exact root.
 export pure circuit computeCommitmentRoot(c: FieldCommitments): Bytes<32> {
   return persistentHash<Vector<12, Bytes<32>>>([
     tagFieldRoot(),
@@ -379,7 +384,7 @@ export pure circuit computeCommitmentRoot(c: FieldCommitments): Bytes<32> {
 // binding, which this contract establishes by construction.
 //
 // Salted from the invoice nonce. Five booleans with R5 fixed have sixteen
-// possible values, so an unsalted hash of them was public in all but name:
+// possible values, so an unsalted hash of them would be public in all but name:
 // anyone could read off which bookkeeping rules an invoice failed.
 export pure circuit computeRulesResult(
   r1: Boolean, r2: Boolean, r3: Boolean, r4: Boolean, r5: Boolean,
@@ -406,6 +411,13 @@ export pure circuit computePaymentAnchor(
   return persistentCommit<Vector<3, Bytes<32>>>([tagPayment(), invoiceId, u64Bytes(amount)], salt);
 }
 
+// Where one auditor's grant on one invoice lives. Keyed by both, so a second
+// auditor gets a second grant instead of overwriting the first, and the auditor,
+// who knows both values, can find their own grant without being told.
+export pure circuit deriveAuditGrantKey(invoiceId: Bytes<32>, auditKeyHash: Bytes<32>): Bytes<32> {
+  return persistentHash<Vector<3, Bytes<32>>>([tagAuditGrant(), invoiceId, auditKeyHash]);
+}
+
 // ---------------------------------------------------------------------------
 // Rules
 // ---------------------------------------------------------------------------
@@ -415,62 +427,56 @@ export pure circuit computePaymentAnchor(
 export circuit STANDARD_RATE_BPS(): Uint<64> { return 1000; }
 export circuit REDUCED_RATE_BPS(): Uint<64> { return 800; }
 
-// One tax group, without division: tax * 10000 = net * rate, at the one rate the
-// slot is for. An unused slot is all zeros.
+// The tax on a net amount at a rate, rounded once.
 //
-// This used to accept any rate up to 100% in either slot, so a "qualified"
-// invoice could carry a 37% group and still pass. The slot now names its rate.
+// A qualified invoice states one tax per rate, computed on that rate's total and
+// rounded once; the seller chooses whether to round down, up or to nearest. An
+// exact rule (`tax * 10000 == net * rate`) refuses every legal invoice whose tax
+// has a fractional yen, which is most of them: net 1,234 at 8% is 98.72, and
+// both 98 and 99 are lawful. So the rule is that the stated tax is within one
+// unit of the exact figure, on either side:
+//
+//   net * rate - 10000  <  tax * 10000  <  net * rate + 10000
+//
+// written without subtraction so it cannot underflow. Every rounding mode
+// passes; a tax that is off by a whole unit or more does not.
+export pure circuit taxRoundedOnce(net: Uint<64>, rate: Uint<64>, tax: Uint<64>): Boolean {
+  const exact = net * rate;
+  const stated = tax * BPS();
+  return stated + BPS() > exact && stated < exact + BPS();
+}
+
+// One tax group at the one rate its slot is for. An unused slot is all zeros.
 circuit taxGroupValid(g: TaxGroup, rate: Uint<64>): Boolean {
   return g.rateBps == 0
     ? (g.netSum == 0 && g.taxSum == 0)
-    : (g.rateBps == rate && g.taxSum * 10000 == g.netSum * g.rateBps);
+    : (g.rateBps == rate && taxRoundedOnce(g.netSum, g.rateBps, g.taxSum));
 }
 
 // What must hold for an invoice to be created at all. R1..R4 are not among
 // these checks.
 circuit assertTermsValid(terms: InvoiceTerms, now: Uint<64>): [] {
-  assert(terms.amount > 0, "alpaca: amount must be positive");
-  assert(terms.amount <= MAX_INVOICE_AMOUNT(), "alpaca: amount exceeds the maximum");
-  assert(terms.dueDate >= now, "alpaca: due date is in the past");
+  assert(terms.amount > 0, "inkan: amount must be positive");
+  assert(terms.amount <= MAX_INVOICE_AMOUNT(), "inkan: amount exceeds the maximum");
+  assert(terms.dueDate >= now, "inkan: due date is in the past");
   assert(terms.amount + terms.taxAmount == terms.totalAmount,
-         "alpaca: total must equal amount plus tax");
+         "inkan: total must equal amount plus tax");
 
   if (terms.isJct) {
     const a = terms.taxGroups.groupA;
     const b = terms.taxGroups.groupB;
-    assert(taxGroupValid(a, STANDARD_RATE_BPS()), "alpaca: tax group A is inconsistent");
-    assert(taxGroupValid(b, REDUCED_RATE_BPS()), "alpaca: tax group B is inconsistent");
-    assert(a.rateBps != 0 || b.rateBps != 0, "alpaca: a qualified invoice needs a tax group");
+    assert(taxGroupValid(a, STANDARD_RATE_BPS()), "inkan: tax group A is inconsistent");
+    assert(taxGroupValid(b, REDUCED_RATE_BPS()), "inkan: tax group B is inconsistent");
+    assert(a.rateBps != 0 || b.rateBps != 0, "inkan: a qualified invoice needs a tax group");
     // The groups must be a breakdown of the invoice's own figures, not merely
     // sum to its total. Checked only against the total, a seller could move tax
     // into the net column (or out of it) and the invoice would still pass while
     // stating a different tax from the one its groups prove.
     assert(a.netSum + b.netSum == terms.amount,
-           "alpaca: tax group nets do not add up to the amount");
+           "inkan: tax group nets do not add up to the amount");
     assert(a.taxSum + b.taxSum == terms.taxAmount,
-           "alpaca: tax group taxes do not add up to the tax");
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Small ledger helpers
-// ---------------------------------------------------------------------------
-
-circuit bumpInvoiceCount(key: Bytes<32>): [] {
-  const n: Uint<64> = invoiceCount.member(key) ? invoiceCount.lookup(key) : 0;
-  invoiceCount.insert(key, (n + 1) as Uint<64>);
-}
-
-circuit bumpAuditCounter(key: Bytes<32>): [] {
-  const n: Uint<64> = auditCounter.member(key) ? auditCounter.lookup(key) : 0;
-  auditCounter.insert(key, (n + 1) as Uint<64>);
-}
-
-// Decremented only above zero, which also stops an underflow abort.
-circuit dropAuditCounter(key: Bytes<32>): [] {
-  const n: Uint<64> = auditCounter.member(key) ? auditCounter.lookup(key) : 0;
-  if (n > 0) {
-    auditCounter.insert(key, (n - 1) as Uint<64>);
+           "inkan: tax group taxes do not add up to the tax");
+    assert(terms.jctNumber != 0, "inkan: a qualified invoice needs a registration number");
   }
 }
 
@@ -494,7 +500,15 @@ circuit assertHoldsTerms(
     terms: terms
   };
   assert(computeInvoiceHash(frame, nonce) == invoiceRegistry.lookup(id),
-         "alpaca: terms do not open the recorded commitment");
+         "inkan: terms do not open the recorded commitment");
+}
+
+// The invoice exists and the caller is its seller. Returns the parties.
+circuit assertSeller(id: Bytes<32>): Parties {
+  assert(invoiceStatus.member(id), "inkan: unknown invoice");
+  const parties = invoiceParties.lookup(id);
+  assert(disclose(callerKey()) == parties.sellerKey, "inkan: caller is not the seller");
+  return parties;
 }
 
 // ---------------------------------------------------------------------------
@@ -503,8 +517,8 @@ circuit assertHoldsTerms(
 
 // Create an invoice. Called by the seller; the buyer is named by key.
 //
-// Public:  the invoice identifier, both party keys, the arbiter key, and the
-//          digests listed in the ledger.
+// Public:  the invoice identifier, both party keys and the digests listed in
+//          the ledger.
 // Private: every commercial term and every commitment opening.
 //
 // The commitments are computed in the circuit from witness data rather than
@@ -512,7 +526,6 @@ circuit assertHoldsTerms(
 // seller's machine actually holds.
 export circuit createInvoice(
   buyerKey: Bytes<32>,
-  arbiterKey: Bytes<32>,
   currentTime: Uint<64>
 ): Bytes<32> {
   const now = disclose(currentTime);
@@ -520,14 +533,14 @@ export circuit createInvoice(
 
   const sellerKey = callerKey();
   const buyer = disclose(buyerKey);
-  assert(disclose(sellerKey) != buyer, "alpaca: seller and buyer must differ");
+  assert(disclose(sellerKey) != buyer, "inkan: seller and buyer must differ");
 
   const nonce = invoiceNonce();
   const terms = invoiceTerms();
   assertTermsValid(terms, now);
 
   const id = disclose(deriveInvoiceId(sellerKey, nonce));
-  assert(!invoiceRegistry.member(id), "alpaca: invoice id already used");
+  assert(!invoiceRegistry.member(id), "inkan: invoice id already used");
 
   const frame = TermsFrame { sellerKey: sellerKey, buyerKey: buyer, terms: terms };
 
@@ -535,7 +548,7 @@ export circuit createInvoice(
   const jctReg = terms.isJct ? computeJctReg(terms.jctNumber, nonce) : default<Bytes<32>>;
 
   // R1..R5, recorded as a digest an audit can compare against.
-  const r1 = terms.taxAmount * 10000 == terms.amount * terms.taxRateBps;
+  const r1 = taxRoundedOnce(terms.amount, terms.taxRateBps, terms.taxAmount);
   const r2 = terms.dueDate >= now;
   const r3 = terms.amount + terms.taxAmount == terms.expectedTotal;
   const r4 = terms.lineItemsSum == terms.amount;
@@ -550,10 +563,7 @@ export circuit createInvoice(
   invoiceRulesResult.insert(id, disclose(computeRulesResult(r1, r2, r3, r4, true, nonce)));
   invoiceTaxTag.insert(id, disclose(taxTag));
   invoiceJctReg.insert(id, disclose(jctReg));
-  invoiceArbiter.insert(id, disclose(arbiterKey));
-
-  bumpInvoiceCount(disclose(sellerKey));
-  bumpAuditCounter(disclose(sellerKey));
+  invoicesIssued.increment(1);
 
   return id;
 }
@@ -562,7 +572,7 @@ export circuit createInvoice(
 // Pay
 // ---------------------------------------------------------------------------
 
-// Pay an invoice in the native shielded token. Called by the buyer.
+// Pay an invoice in the shielded token it names. Called by the buyer.
 //
 // The buyer pays the seller inside the transaction that marks the invoice paid,
 // and the contract never holds the money. `receiveShielded` requires the coin to
@@ -572,8 +582,8 @@ export circuit createInvoice(
 // a settlement anchor. This is the shape OpenZeppelin's `ForwarderShielded`
 // uses.
 //
-// The payment must be the invoiced total, in the native token, to the address
-// the invoice names. All three come from terms that have just been proven to
+// The payment must be the invoiced total, in the token the invoice names, to the
+// address the invoice names. All three come from terms that have just been proven to
 // open the chain's commitment, and none of the three figures reaches public
 // state.
 export circuit payInvoiceShielded(
@@ -586,27 +596,26 @@ export circuit payInvoiceShielded(
   const at = disclose(paidAt);
   assertNearBlockTime(at);
 
-  assert(invoiceStatus.member(id), "alpaca: unknown invoice");
-  assert(invoiceStatus.lookup(id) == InvoiceStatus.pending, "alpaca: invoice is not open for payment");
+  assert(invoiceStatus.member(id), "inkan: unknown invoice");
+  assert(invoiceStatus.lookup(id) == InvoiceStatus.pending, "inkan: invoice is not open for payment");
 
   const parties = invoiceParties.lookup(id);
-  assert(disclose(callerKey()) == parties.buyerKey, "alpaca: caller is not the buyer");
+  assert(disclose(callerKey()) == parties.buyerKey, "inkan: caller is not the buyer");
 
   // Read once, then used for everything. See `assertHoldsTerms`.
   const nonce = invoiceNonce();
   const terms = invoiceTerms();
   assertHoldsTerms(id, parties, terms, nonce);
 
-  assert(terms.currencyFlag == CurrencyFlag.credits, "alpaca: invoice is not payable in the native token");
-  assert(terms.totalAmount > 0, "alpaca: nothing to pay");
+  assert(terms.totalAmount > 0, "inkan: nothing to pay");
   // Payment after the due date is refused. The due date stays private: the
   // claimed time is bounded against the block above, and compared with the
   // private date here without either leaving the circuit.
-  assert(at <= terms.dueDate, "alpaca: invoice is past its due date");
-  assert(coin.value == terms.totalAmount, "alpaca: payment does not equal the invoice total");
-  assert(coin.color == nativeToken(), "alpaca: payment is not in the native token");
+  assert(at <= terms.dueDate, "inkan: invoice is past its due date");
+  assert(coin.value == terms.totalAmount, "inkan: payment does not equal the invoice total");
+  assert(coin.color == terms.currency, "inkan: payment is not in the invoice's token");
   assert(disclose(sellerPayout).bytes == terms.sellerPayout,
-         "alpaca: payment is not addressed to the seller on this invoice");
+         "inkan: payment is not addressed to the seller on this invoice");
 
   receiveShielded(disclose(coin));
   sendImmediateShielded(
@@ -620,6 +629,7 @@ export circuit payInvoiceShielded(
     id
   );
   invoiceStatus.insert(id, InvoiceStatus.paid);
+  invoicesPaid.increment(1);
 }
 
 // ---------------------------------------------------------------------------
@@ -630,15 +640,11 @@ export circuit payInvoiceShielded(
 // invoice records something that happened and cannot be retracted.
 export circuit cancelInvoice(invoiceId: Bytes<32>): [] {
   const id = disclose(invoiceId);
-
-  assert(invoiceStatus.member(id), "alpaca: unknown invoice");
-  assert(invoiceStatus.lookup(id) == InvoiceStatus.pending, "alpaca: only a pending invoice can be cancelled");
-
-  const parties = invoiceParties.lookup(id);
-  assert(disclose(callerKey()) == parties.sellerKey, "alpaca: caller is not the seller");
+  assertSeller(id);
+  assert(invoiceStatus.lookup(id) == InvoiceStatus.pending, "inkan: only a pending invoice can be cancelled");
 
   invoiceStatus.insert(id, InvoiceStatus.cancelled);
-  dropAuditCounter(parties.sellerKey);
+  invoicesCancelled.increment(1);
 }
 
 // ---------------------------------------------------------------------------
@@ -647,40 +653,54 @@ export circuit cancelInvoice(invoiceId: Bytes<32>): [] {
 
 // True when at least one slot is set. A grant that discloses nothing is almost
 // certainly a mistake in the caller, so it is refused rather than stored.
-circuit anyScope(s: Vector<9, Boolean>): Boolean {
-  return s[0] || s[1] || s[2] || s[3] || s[4] || s[5] || s[6] || s[7] || s[8];
+circuit anyScope(s: Vector<11, Boolean>): Boolean {
+  return s[0] || s[1] || s[2] || s[3] || s[4] || s[5] || s[6] || s[7] || s[8] || s[9] || s[10];
 }
 
-// Authorise an auditor to see chosen fields of one invoice until a date. Seller
-// only.
+// Authorise one auditor to see chosen fields of one invoice until a date.
+// Seller only.
 //
 // The ledger records a hash of the audit key, the field set and the expiry; the
-// key itself and the data travel off chain in an encrypted envelope. The auditor
+// values themselves travel off chain in a disclosure package. The auditor
 // recomputes the commitments for the fields in `scopes` and checks them against
-// the field commitments already recorded at creation.
+// the commitments recorded at creation. Granting the same auditor again replaces
+// their grant; other auditors' grants are untouched.
 export circuit setAuditAuthorization(
   invoiceId: Bytes<32>,
   auditKeyHash: Bytes<32>,
-  scopes: Vector<9, Boolean>,
+  scopes: Vector<11, Boolean>,
   expiresAt: Uint<64>,
   currentTime: Uint<64>
 ): [] {
   const id = disclose(invoiceId);
+  const parties = assertSeller(id);
 
-  assert(invoiceStatus.member(id), "alpaca: unknown invoice");
-  const parties = invoiceParties.lookup(id);
-  assert(disclose(callerKey()) == parties.sellerKey, "alpaca: caller is not the seller");
-
-  assert(disclose(auditKeyHash) != default<Bytes<32>>, "alpaca: audit key hash must be set");
-  assert(anyScope(disclose(scopes)), "alpaca: authorization must disclose at least one field");
+  const keyHash = disclose(auditKeyHash);
+  assert(keyHash != default<Bytes<32>>, "inkan: audit key hash must be set");
+  assert(anyScope(disclose(scopes)), "inkan: authorization must disclose at least one field");
   // Against the chain's clock, not against another argument the caller chose.
-  assert(blockTimeLt(disclose(expiresAt)), "alpaca: authorization must expire in the future");
+  assert(blockTimeLt(disclose(expiresAt)), "inkan: authorization must expire in the future");
   assertNearBlockTime(disclose(currentTime));
 
-  auditAuthorization.insert(id, AuditAuthorization {
-    auditKeyHash: disclose(auditKeyHash),
+  auditAuthorization.insert(disclose(deriveAuditGrantKey(id, keyHash)), AuditAuthorization {
+    invoiceId: id,
+    auditKeyHash: keyHash,
     scopes: disclose(scopes),
     expiresAt: disclose(expiresAt),
     issuer: parties.sellerKey
   });
+}
+
+// Withdraw one auditor's grant before it expires. Seller only.
+//
+// This removes the permission on the ledger, which is what an auditor's check
+// reads. It cannot make an auditor forget values they were already handed;
+// nothing can.
+export circuit revokeAuditAuthorization(invoiceId: Bytes<32>, auditKeyHash: Bytes<32>): [] {
+  const id = disclose(invoiceId);
+  assertSeller(id);
+
+  const grant = disclose(deriveAuditGrantKey(id, disclose(auditKeyHash)));
+  assert(auditAuthorization.member(grant), "inkan: no such authorization");
+  auditAuthorization.remove(grant);
 }

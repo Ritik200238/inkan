@@ -8,8 +8,10 @@
 // no network: a full run finishes in seconds, which is what makes it realistic to
 // run them on every commit.
 //
-// Proof generation is deliberately out of scope here. It needs a proof server and
-// is covered by the end-to-end suite against a real network.
+// Proof generation is deliberately out of scope here: it needs a proof server.
+// `scripts/flow.ts` runs the same circuits with real proofs against a network,
+// and is what catches the rules this simulator does not apply (for example, that
+// a coin must be shielded at all).
 
 import {
   createCircuitContext,
@@ -19,7 +21,6 @@ import {
 
 import {
   Contract,
-  CurrencyFlag,
   ledger,
   pureCircuits,
   type FieldCommitments,
@@ -70,8 +71,11 @@ export const STRANGER_PAYOUT = bytes32(0x99);
 
 export const payoutTo = (key: Uint8Array): { readonly bytes: Uint8Array } => ({ bytes: key });
 
-/** The native shielded token's colour. */
-export const NATIVE_COLOR = new Uint8Array(32);
+/**
+ * The token type the fixture invoices are payable in, standing in for tJPY's
+ * colour, and a second shielded token that is not it.
+ */
+export const TOKEN_COLOR = bytes32(0x7a);
 export const OTHER_COLOR = bytes32(0xc0);
 
 /** Fixed clock so time-dependent assertions read the same on every machine. */
@@ -195,7 +199,7 @@ export const plainTerms = (overrides: Partial<InvoiceTerms> = {}): InvoiceTerms 
   totalAmount: 110n * MICRO,
   dueDate: T0 + 30n * DAY,
   orderId: bytes32(0xa1),
-  currency: bytes32(0xa2),
+  currency: TOKEN_COLOR,
   itemsHash: bytes32(0xa3),
   memoHash: bytes32(0xa4),
   lineItemsSum: 100n * MICRO,
@@ -204,7 +208,6 @@ export const plainTerms = (overrides: Partial<InvoiceTerms> = {}): InvoiceTerms 
   isJct: false,
   taxGroups: NO_GROUPS,
   jctNumber: 0n,
-  currencyFlag: CurrencyFlag.credits,
   sellerPayout: SELLER_PAYOUT,
   buyerPayout: BUYER_PAYOUT,
   ...overrides,
@@ -261,7 +264,6 @@ export const create = async (
   options: {
     terms?: InvoiceTerms;
     nonce?: Uint8Array;
-    arbiterKey?: Uint8Array;
     claimedTime?: bigint;
     blockTime?: bigint;
   } = {},
@@ -271,7 +273,6 @@ export const create = async (
   const result = await d.contract.impureCircuits.createInvoice(
     ctx('createInvoice', d, stage(seller.state, terms, nonce), options.blockTime ?? T0),
     buyer.key,
-    options.arbiterKey ?? ZERO32,
     options.claimedTime ?? T0,
   );
   return { d: advance(d, result), invoiceId: result.result, terms, nonce, seller, buyer };
@@ -298,7 +299,7 @@ export const expectThrows = async (fn: () => unknown, fragment: string): Promise
 /** Assert a call succeeds. The async counterpart of `expect(fn).not.toThrow()`. */
 export const expectOk = async <T>(fn: () => T | Promise<T>): Promise<T> => fn();
 
-export const coin = (value: bigint, color: Uint8Array = NATIVE_COLOR) => ({
+export const coin = (value: bigint, color: Uint8Array = TOKEN_COLOR) => ({
   nonce: randomBytes32(),
   color,
   value,
@@ -316,7 +317,6 @@ export const publicRecord = (d: Deployed, invoiceId: Uint8Array): string => {
     l.invoiceRulesResult.lookup(invoiceId),
     l.invoiceTaxTag.lookup(invoiceId),
     l.invoiceJctReg.lookup(invoiceId),
-    l.invoiceArbiter.lookup(invoiceId),
   ];
   return JSON.stringify(pieces, (_k, v) => {
     if (typeof v === 'bigint') return v.toString();

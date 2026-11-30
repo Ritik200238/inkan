@@ -4,13 +4,11 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { CurrencyFlag, InvoiceStatus, pureCircuits } from '../build/contract/index.js';
+import { InvoiceStatus, pureCircuits } from '../build/contract/index.js';
 import { randomBytes32, toHex } from '../src/util.js';
 import {
   BUYER_SECRET,
   DAY,
-  MICRO,
-  NATIVE_COLOR,
   OTHER_COLOR,
   SELLER_PAYOUT,
   SELLER_SECRET,
@@ -73,6 +71,7 @@ describe('payInvoiceShielded: the honest path', () => {
     const { created, buyer } = await setup();
     const { d } = await pay(created, buyer);
     expect(led(d).invoiceStatus.lookup(created.invoiceId)).toBe(InvoiceStatus.paid);
+    expect(led(d).invoicesPaid).toBe(1n);
   });
 
   it('forwards the coin to the seller in the same call and keeps nothing', async () => {
@@ -171,9 +170,9 @@ describe('payInvoiceShielded: what must be true of the invoice', () => {
     );
   });
 
-  it('refuses an invoice payable in the other currency', async () => {
-    const { created, buyer } = await setup(plainTerms({ currencyFlag: CurrencyFlag.usdcx }));
-    await expectThrows(async () => await pay(created, buyer), 'not payable in the native token');
+  it('takes the token to pay in from the invoice, so an invoice in another token wants that token', async () => {
+    const { created, buyer } = await setup(plainTerms({ currency: OTHER_COLOR }));
+    await expectOk(async () => await pay(created, buyer, { payment: coin(created.terms.totalAmount, OTHER_COLOR) }));
   });
 });
 
@@ -202,13 +201,20 @@ describe('payInvoiceShielded: what must be true of the payment', () => {
     );
   });
 
-  it('refuses a payment in a token other than the native one', async () => {
+  it('refuses a payment in a token other than the one the invoice names', async () => {
     const { created, buyer } = await setup();
     await expectThrows(
       async () => await pay(created, buyer, { payment: coin(created.terms.totalAmount, OTHER_COLOR) }),
-      'not in the native token',
+      "not in the invoice's token",
     );
-    expect(toHex(NATIVE_COLOR)).toBe('0'.repeat(64));
+  });
+
+  it('refuses NIGHT, whose colour is all zeros, for an invoice in a shielded token', async () => {
+    const { created, buyer } = await setup();
+    await expectThrows(
+      async () => await pay(created, buyer, { payment: coin(created.terms.totalAmount, new Uint8Array(32)) }),
+      "not in the invoice's token",
+    );
   });
 
   it('refuses a payment addressed to anyone but the seller the invoice names', async () => {
@@ -278,9 +284,9 @@ describe('payInvoiceShielded: a prover that lies about the terms', () => {
     );
   });
 
-  it('refuses terms that change the currency flag', async () => {
-    const { created, buyer } = await setup(plainTerms({ currencyFlag: CurrencyFlag.usdcx }));
-    const lie = { ...created.terms, currencyFlag: CurrencyFlag.credits };
+  it('refuses terms that swap the token, so a buyer cannot pay in one they minted', async () => {
+    const { created, buyer } = await setup();
+    const lie = { ...created.terms, currency: OTHER_COLOR };
     await expectThrows(
       async () => await pay(created, buyer, { terms: lie }),
       'terms do not open the recorded commitment',
@@ -308,13 +314,13 @@ describe('cancelInvoice', () => {
     expect(led(d).invoiceStatus.lookup(created.invoiceId)).toBe(InvoiceStatus.cancelled);
   });
 
-  it('takes the invoice back out of the seller audit count', async () => {
+  it('counts the cancellation in the deployment totals, and leaves issued alone', async () => {
     const { created, seller } = await setup();
-    expect(led(created.d).auditCounter.lookup(seller.key)).toBe(1n);
     const { d } = await cancel(created, seller);
-    expect(led(d).auditCounter.lookup(seller.key)).toBe(0n);
-    // The invoice count is a running total of everything ever created and stays.
-    expect(led(d).invoiceCount.lookup(seller.key)).toBe(1n);
+    expect(led(d).invoicesCancelled).toBe(1n);
+    // Issued is a running total of everything ever created and stays.
+    expect(led(d).invoicesIssued).toBe(1n);
+    expect(led(d).invoicesPaid).toBe(0n);
   });
 
   it('refuses the buyer', async () => {
@@ -347,15 +353,12 @@ describe('cancelInvoice', () => {
     );
   });
 
-  it('keeps the audit count from going below zero', async () => {
-    // Two invoices, one cancelled: the count is 1, not 0, and cancelling the
-    // second brings it to 0 rather than underflowing.
+  it('counts each of two cancellations once', async () => {
     const { created, seller, buyer } = await setup();
     const second = await create(created.d, seller, buyer);
     const a = await cancel({ ...created, d: second.d }, seller);
-    expect(led(a.d).auditCounter.lookup(seller.key)).toBe(1n);
     const b = await cancel({ ...second, d: a.d }, seller);
-    expect(led(b.d).auditCounter.lookup(seller.key)).toBe(0n);
-    expect(MICRO).toBe(1_000_000n);
+    expect(led(b.d).invoicesCancelled).toBe(2n);
+    expect(led(b.d).invoicesIssued).toBe(2n);
   });
 });

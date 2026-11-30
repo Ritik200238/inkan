@@ -44,38 +44,45 @@ describe('createInvoice: what it records', () => {
     expect(l.invoiceRulesResult.member(c.invoiceId)).toBe(true);
     expect(l.invoiceTaxTag.member(c.invoiceId)).toBe(true);
     expect(l.invoiceJctReg.member(c.invoiceId)).toBe(true);
-    expect(l.invoiceArbiter.member(c.invoiceId)).toBe(true);
 
     const parties = l.invoiceParties.lookup(c.invoiceId);
     expect(toHex(parties.sellerKey)).toBe(toHex(seller.key));
     expect(toHex(parties.buyerKey)).toBe(toHex(buyer.key));
   });
 
-  it('counts the invoice against the seller in both counters', async () => {
+  it('counts invoices across the deployment, and never per seller', async () => {
+    const { d, seller, buyer } = await setup();
+    expect(led(d).invoicesIssued).toBe(0n);
+    const c = await create(d, seller, buyer);
+    expect(led(c.d).invoicesIssued).toBe(1n);
+
+    // A second seller's invoice lands in the same total, so the count says how
+    // busy the network is and nothing about who is busy.
+    const other = actor(d, STRANGER_SECRET);
+    const c2 = await create(c.d, other, buyer);
+    expect(led(c2.d).invoicesIssued).toBe(2n);
+    expect(led(c2.d).invoicesPaid).toBe(0n);
+    expect(led(c2.d).invoicesCancelled).toBe(0n);
+  });
+
+  it('keeps no map keyed by a party, so a seller’s volume cannot be read off the ledger', async () => {
     const { d, seller, buyer } = await setup();
     const c = await create(d, seller, buyer);
-    expect(led(c.d).invoiceCount.lookup(seller.key)).toBe(1n);
-    expect(led(c.d).auditCounter.lookup(seller.key)).toBe(1n);
-
-    const c2 = await create(c.d, seller, buyer);
-    expect(led(c2.d).invoiceCount.lookup(seller.key)).toBe(2n);
-    expect(led(c2.d).auditCounter.lookup(seller.key)).toBe(2n);
+    const l = led(c.d) as unknown as Record<string, unknown>;
+    expect('invoiceCount' in l).toBe(false);
+    expect('auditCounter' in l).toBe(false);
+    // Every per-invoice map is keyed by the invoice id; none by the seller key.
+    for (const name of ['invoiceRegistry', 'invoiceStatus', 'invoiceParties', 'invoiceCommitment']) {
+      const m = l[name] as { member(k: Uint8Array): boolean };
+      expect(m.member(seller.key)).toBe(false);
+      expect(m.member(c.invoiceId)).toBe(true);
+    }
   });
 
   it('derives the identifier from the seller key and the nonce', async () => {
     const { d, seller, buyer } = await setup();
     const c = await create(d, seller, buyer);
     expect(toHex(c.invoiceId)).toBe(toHex(pureCircuits.deriveInvoiceId(seller.key, c.nonce)));
-  });
-
-  it('records the arbiter, or zero when there is none', async () => {
-    const { d, seller, buyer } = await setup();
-    const none = await create(d, seller, buyer);
-    expect(toHex(led(none.d).invoiceArbiter.lookup(none.invoiceId))).toBe(toHex(ZERO32));
-
-    const arbiter = actor(d, STRANGER_SECRET);
-    const some = await create(d, seller, buyer, { arbiterKey: arbiter.key });
-    expect(toHex(led(some.d).invoiceArbiter.lookup(some.invoiceId))).toBe(toHex(arbiter.key));
   });
 
   it('is a different invoice for each nonce, so one seller can issue the same terms twice', async () => {
@@ -347,7 +354,7 @@ describe('createInvoice: qualified-invoice tax rules', () => {
     expect(toHex(led(c.d).invoiceTaxTag.lookup(c.invoiceId))).toBe(toHex(ZERO32));
   });
 
-  it('is exact for amounts that are not multiples of 10000', async () => {
+  it('accepts the exact tax for amounts that are not multiples of 10000', async () => {
     // 15,000 at 10% is 1,500. Dividing first, (net / 10000) * rate, would give 1,000,
     // which only matched the true tax when the net was a multiple of 10000.
     const { d, seller, buyer } = await setup();
@@ -595,8 +602,71 @@ describe('createInvoice: the witness boundary', () => {
   it('refuses to create when no invoice has been staged', async () => {
     const { d, seller, buyer } = await setup();
     await expectThrows(
-      async () => await d.contract.impureCircuits.createInvoice(ctx('createInvoice', d, seller.state), buyer.key, ZERO32, T0),
+      async () => await d.contract.impureCircuits.createInvoice(ctx('createInvoice', d, seller.state), buyer.key, T0),
       'no invoice is staged',
+    );
+  });
+});
+
+// A qualified invoice states one tax per rate, rounded once, and the seller picks
+// the rounding. These pin the accepted band: within one unit of the exact figure.
+const single = (net: bigint, rate: bigint, tax: bigint) =>
+  jctTerms({
+    amount: net,
+    taxAmount: tax,
+    totalAmount: net + tax,
+    lineItemsSum: net,
+    expectedTotal: net + tax,
+    taxGroups:
+      rate === 1000n
+        ? { groupA: { rateBps: rate, netSum: net, taxSum: tax }, groupB: NO_GROUPS.groupB }
+        : { groupA: NO_GROUPS.groupA, groupB: { rateBps: rate, netSum: net, taxSum: tax } },
+  });
+
+describe('createInvoice: qualified-invoice rounding', () => {
+  it('accepts the tax rounded down and rounded up when the exact tax has a fraction', async () => {
+    // 1,234 yen at 8% is 98.72 yen. 98 (round down) and 99 (round up or to nearest) are both lawful.
+    const { d, seller, buyer } = await setup();
+    await expectOk(async () => await create(d, seller, buyer, { terms: single(1234n, 800n, 98n) }));
+    await expectOk(async () => await create(d, seller, buyer, { terms: single(1234n, 800n, 99n) }));
+  });
+
+  it('refuses a tax a whole unit or more away from the exact figure', async () => {
+    const { d, seller, buyer } = await setup();
+    await expectThrows(async () => await create(d, seller, buyer, { terms: single(1234n, 800n, 97n) }), 'tax group B is inconsistent');
+    await expectThrows(async () => await create(d, seller, buyer, { terms: single(1234n, 800n, 100n) }), 'tax group B is inconsistent');
+  });
+
+  it('accepts only the exact tax when the exact tax is a whole number', async () => {
+    // 1,000 yen at 10% is exactly 100 yen, so there is nothing to round and 99 or 101 is wrong.
+    const { d, seller, buyer } = await setup();
+    await expectOk(async () => await create(d, seller, buyer, { terms: single(1000n, 1000n, 100n) }));
+    await expectThrows(async () => await create(d, seller, buyer, { terms: single(1000n, 1000n, 99n) }), 'tax group A is inconsistent');
+    await expectThrows(async () => await create(d, seller, buyer, { terms: single(1000n, 1000n, 101n) }), 'tax group A is inconsistent');
+  });
+
+  it('accepts a zero tax only where rounding down leaves nothing', async () => {
+    // 12 yen at 8% is 0.96 yen: rounding down gives 0, rounding up 1. 13 yen gives 1.04, so 0 is out.
+    const { d, seller, buyer } = await setup();
+    await expectOk(async () => await create(d, seller, buyer, { terms: single(12n, 800n, 0n) }));
+    await expectOk(async () => await create(d, seller, buyer, { terms: single(12n, 800n, 1n) }));
+    await expectThrows(async () => await create(d, seller, buyer, { terms: single(13n, 800n, 0n) }), 'tax group B is inconsistent');
+  });
+
+  it('pins the band edges through the same pure rule the interface calls', () => {
+    // 1,005 at 10% is 100.5: 100 and 101 are inside the band, 99 and 102 are not.
+    expect(pureCircuits.taxRoundedOnce(1005n, 1000n, 100n)).toBe(true);
+    expect(pureCircuits.taxRoundedOnce(1005n, 1000n, 101n)).toBe(true);
+    expect(pureCircuits.taxRoundedOnce(1005n, 1000n, 99n)).toBe(false);
+    expect(pureCircuits.taxRoundedOnce(1005n, 1000n, 102n)).toBe(false);
+    expect(pureCircuits.taxRoundedOnce(0n, 1000n, 0n)).toBe(true);
+  });
+
+  it('refuses a qualified invoice with no registration number', async () => {
+    const { d, seller, buyer } = await setup();
+    await expectThrows(
+      async () => await create(d, seller, buyer, { terms: jctTerms({ jctNumber: 0n }) }),
+      'needs a registration number',
     );
   });
 });

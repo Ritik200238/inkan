@@ -23,16 +23,15 @@ import { NodeZkConfigProvider } from '@midnight-ntwrk/midnight-js-node-zk-config
 import { ContractState } from '@midnight-ntwrk/compact-runtime';
 
 import {
-  CurrencyFlag,
   compiledInkanContract,
   emptyPrivateState,
   ledger,
   pureCircuits,
   withActive,
   type InkanPrivateState,
-  type InvoiceTerms,
 } from '../src/index.js';
 import { randomBytes32 } from '../src/util.js';
+import { sampleTerms } from './lib/sample.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ZK_DIR = path.resolve(HERE, '..', 'build-zk');
@@ -43,29 +42,8 @@ const STOP = 'DRY_RUN_REACHED_PROVING';
 const address = process.env.INKAN_CONTRACT_ADDRESS?.trim();
 if (address === undefined || address === '') throw new Error('set INKAN_CONTRACT_ADDRESS');
 
-const MICRO = 1_000_000n;
-const terms: InvoiceTerms = {
-  amount: 15n * MICRO,
-  taxAmount: 1_400_000n,
-  totalAmount: 16_400_000n,
-  dueDate: BigInt(Math.floor(Date.now() / 1000)) + 30n * 86_400n,
-  orderId: randomBytes32(),
-  currency: new Uint8Array(32).fill(0x4a),
-  itemsHash: randomBytes32(),
-  memoHash: randomBytes32(),
-  lineItemsSum: 15n * MICRO,
-  expectedTotal: 16_400_000n,
-  taxRateBps: 0n,
-  isJct: true,
-  taxGroups: {
-    groupA: { rateBps: 1000n, netSum: 10n * MICRO, taxSum: 1n * MICRO },
-    groupB: { rateBps: 800n, netSum: 5n * MICRO, taxSum: 400_000n },
-  },
-  jctNumber: 1234567890123n,
-  currencyFlag: CurrencyFlag.credits,
-  sellerPayout: randomBytes32(),
-  buyerPayout: randomBytes32(),
-};
+// Any 32 bytes do as the token here: the run stops before anything is paid.
+const terms = sampleTerms(randomBytes32(), randomBytes32());
 
 const zkConfigProvider = new NodeZkConfigProvider<string>(ZK_DIR, { verify: 'require' });
 const stop = async (): Promise<never> => {
@@ -120,7 +98,7 @@ await providers.privateStateProvider.forContract(address).set(
 );
 
 try {
-  await deployed.callTx.createInvoice(buyerKey, new Uint8Array(32), BigInt(Math.floor(Date.now() / 1000)) - 90n);
+  await deployed.callTx.createInvoice(buyerKey, BigInt(Math.floor(Date.now() / 1000)) - 90n);
   console.log('UNEXPECTED: the call went all the way through');
   process.exitCode = 2;
 } catch (error) {

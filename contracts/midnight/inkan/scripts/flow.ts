@@ -10,6 +10,17 @@
 //
 // Each run starts from a fresh seller and buyer secret, so a run that failed
 // part-way leaves nothing behind that the next run has to step around.
+//
+// What it does, in order, each step read back through the public indexer before
+// it is recorded:
+//
+//   1. mint tJPY to the wallet's shielded address
+//   2. create a qualified invoice (both rates, one tax rounded down)
+//   3. authorise a tax auditor for the tax breakdown and registration number,
+//      then verify that auditor's disclosure package against the served state
+//   4. authorise a second auditor and revoke them
+//   5. create a second invoice and cancel it
+//   6. pay the first invoice with a shielded tJPY coin
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -17,19 +28,13 @@ import type { Logger } from 'pino';
 import * as Rx from 'rxjs';
 
 import { ContractState, encodeCoinPublicKey } from '@midnight-ntwrk/compact-runtime';
-import { nativeToken } from '@midnight-ntwrk/midnight-js-protocol/v9';
 
-import {
-  CurrencyFlag,
-  InvoiceStatus,
-  emptyPrivateState,
-  ledger,
-  pureCircuits,
-  withActive,
-  type InvoiceTerms,
-} from '../src/index.js';
+import { buildDisclosure, scopesFor, u64Bytes, verifyDisclosure } from '../src/disclosure.js';
+import { InvoiceStatus, emptyPrivateState, ledger, pureCircuits, withActive, type InvoiceTerms } from '../src/index.js';
+import { testYenColor, testYenLedger } from '../src/test-yen.js';
 import { randomBytes32, toHex } from '../src/util.js';
-import { nightBalances, transferNight, type WalletContext } from './lib/wallet.js';
+import { SAMPLE_TOTAL, sampleTerms } from './lib/sample.js';
+import type { WalletContext } from './lib/wallet.js';
 
 /** The part of a finalized transaction a receipt records. */
 export type TxReceipt = {
@@ -40,24 +45,33 @@ export type TxReceipt = {
   status: string;
 };
 
+/** One deployed contract as the host process hands it over. */
+export type DeployedHandle = {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  deployed: any;
+  address: string;
+  deployReceipt: TxReceipt;
+};
+
 /** What the host process hands to a run. */
 export type Session = {
   ctx: WalletContext;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   providers: any;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  deployed: any;
-  address: string;
-  deployReceipt: TxReceipt;
+  inkan: DeployedHandle;
+  yen: DeployedHandle;
   payer: string;
+  network: string;
   indexer: string;
   startedAt: string;
   repoRoot: string;
+  toolchain: { compact: string; language: string; ledger: string; midnightJs: string };
   logger: Logger;
 };
 
 type Receipt = {
   step: string;
+  contract: 'inkan' | 'tjpy';
   circuit: string;
   txHash: string;
   txId: string;
@@ -78,18 +92,6 @@ const receiptOf = (pub: TxReceipt & { status: unknown }): TxReceipt => ({
   status: String(pub.status),
 });
 
-const hexToBytes = (hex: string): Uint8Array =>
-  Uint8Array.from(hex.match(/../g) ?? [], (b) => Number.parseInt(b, 16));
-
-// Explorer URL shapes were checked by hand against a real Preview transaction on
-// 2026-10-19: Midnight Explorer serves /transactions/<hash> (and 404s /tx/),
-// Subscan serves /tx/<hash>, and 1am routes /tx/:txHash and /contract/:addr.
-const explorerLinks = (txHash: string) => [
-  { explorer: 'Midnight Explorer', url: `https://preview.midnightexplorer.com/transactions/${txHash}` },
-  { explorer: 'Subscan', url: `https://midnight-preview.subscan.io/tx/${txHash}` },
-  { explorer: '1am', url: `https://explorer.1am.xyz/tx/${txHash}?network=preview` },
-];
-
 const assertOk = (condition: boolean, message: string): void => {
   if (!condition) throw new Error(`inkan: ${message}`);
 };
@@ -103,75 +105,82 @@ const nowSeconds = (): bigint => BigInt(Math.floor(Date.now() / 1000));
  */
 const claimedNow = (): bigint => nowSeconds() - 90n;
 
-const MICRO = 1_000_000n;
+/** Every bigint and every byte string inside a value, however deeply nested. */
+const collect = (value: unknown, numbers: Set<string>, bytes: Set<string>): void => {
+  if (typeof value === 'bigint') numbers.add(value.toString());
+  else if (value instanceof Uint8Array) bytes.add(toHex(value));
+  else if (Array.isArray(value)) value.forEach((v) => collect(v, numbers, bytes));
+  else if (value !== null && typeof value === 'object') Object.values(value).forEach((v) => collect(v, numbers, bytes));
+};
 
-/** A qualified invoice with both rate slots in use: 10 at 10% and 5 at 8%. */
-const sampleTerms = (payoutKey: Uint8Array): InvoiceTerms => ({
-  amount: 15n * MICRO,
-  taxAmount: 1_400_000n,
-  totalAmount: 16_400_000n,
-  dueDate: nowSeconds() + 30n * 86_400n,
-  orderId: randomBytes32(),
-  currency: new Uint8Array(32).fill(0x4a), // stands in for the digest of "JPY"
-  itemsHash: randomBytes32(),
-  memoHash: randomBytes32(),
-  lineItemsSum: 15n * MICRO,
-  expectedTotal: 16_400_000n,
-  taxRateBps: 0n, // mixed rates have no single rate, so R1 reads false by design
-  isJct: true,
-  taxGroups: {
-    groupA: { rateBps: 1000n, netSum: 10n * MICRO, taxSum: 1n * MICRO },
-    groupB: { rateBps: 800n, netSum: 5n * MICRO, taxSum: 400_000n },
-  },
-  jctNumber: 1234567890123n,
-  currencyFlag: CurrencyFlag.credits,
-  sellerPayout: payoutKey,
-  buyerPayout: payoutKey,
-});
-
-const publicText = (value: unknown): string =>
-  JSON.stringify(value, (_k, v) => {
-    if (typeof v === 'bigint') return v.toString();
-    if (v instanceof Uint8Array) return toHex(v);
-    return v;
-  });
+/**
+ * Fail if any private figure appears in served state, as a number or as the
+ * 32-byte little-endian encoding the contract uses for numbers. Checking only for
+ * decimal text would miss a figure written as bytes.
+ */
+const assertNoFigure = (served: unknown, figures: readonly bigint[], where: string): void => {
+  const numbers = new Set<string>();
+  const bytes = new Set<string>();
+  collect(served, numbers, bytes);
+  for (const f of figures) {
+    assertOk(!numbers.has(f.toString()), `a private figure (${f}) appears as a number in ${where}`);
+    assertOk(!bytes.has(toHex(u64Bytes(f))), `a private figure (${f}) appears as bytes in ${where}`);
+  }
+};
 
 export default async function runFlow(s: Session): Promise<void> {
-  const { ctx, providers, deployed, address, logger } = s;
+  const { ctx, providers, inkan, yen, logger } = s;
+  const net = s.network;
+  const address = inkan.address;
   const privateStates = providers.privateStateProvider.forContract(address);
   const receipts: Receipt[] = [];
-  let paid = false;
-  let payNote = '';
+  const notRun: { step: string; reason: string }[] = [];
 
-  const writeReceipts = (): void => {
+  // Explorer URL shapes were checked by hand against a Preview transaction on
+  // 2026-10-19, before the relaunch. NOT VERIFIED again on the new chain; the
+  // indexer read-back below is the evidence that does not depend on them.
+  const explorerLinks = (txHash: string) => [
+    { explorer: 'Midnight Explorer', url: `https://${net}.midnightexplorer.com/transactions/${txHash}` },
+    { explorer: '1am', url: `https://explorer.1am.xyz/tx/${txHash}?network=${net}` },
+  ];
+
+  const writeReceipts = (summary: Record<string, unknown> = {}): void => {
     const out = {
-      schemaVersion: '1',
-      title: 'Inkan on Midnight Preview',
-      network: 'preview',
+      schemaVersion: '2',
+      title: `Inkan on Midnight ${net}`,
+      network: net,
       startedAt: s.startedAt,
       updatedAt: new Date().toISOString(),
-      contractAddress: address,
-      contractExplorers: [{ explorer: '1am', url: `https://explorer.1am.xyz/contract/${address}?network=preview` }],
+      toolchain: s.toolchain,
+      contracts: {
+        inkan: {
+          address: inkan.address,
+          source: 'contracts/midnight/inkan/src/inkan.compact',
+          explorer: `https://explorer.1am.xyz/contract/${inkan.address}?network=${net}`,
+        },
+        tjpy: {
+          address: yen.address,
+          source: 'contracts/midnight/inkan/src/test-yen.compact',
+          tokenType: toHex(testYenColor(yen.address)),
+          explorer: `https://explorer.1am.xyz/contract/${yen.address}?network=${net}`,
+        },
+      },
       payer: s.payer,
       indexer: s.indexer,
-      contract: {
-        source: 'contracts/midnight/inkan/src/inkan.compact',
-        language: 'Compact 0.28',
-        toolchain: '0.36.1',
-        ledger: '9',
-      },
       steps: receipts,
-      notRun: paid || payNote === '' ? [] : [{ step: 'pay', reason: payNote }],
+      notRun,
+      summary,
       note:
         'Every effect above was read back through the public indexer after the transaction landed, ' +
-        'not taken from the local result of the call. The privacy checks search the state the indexer ' +
-        'served for the invoice figures and fail the run if any appears. Both parties are one wallet ' +
-        'with two different secrets, so authorisation is tested here and payee binding is not; the ' +
-        'in-process suite covers payee binding with distinct keys.',
+        'not taken from the local result of the call. After each step the run searches the state the ' +
+        'indexer served for every private figure of the invoice, as a number and as the byte encoding ' +
+        'the contract uses, and fails if any appears. Seller and buyer are two secrets in one wallet, so ' +
+        'authorisation between parties is exercised here; payee binding to a different wallet is covered ' +
+        'by the in-process suite.',
     };
     const dir = path.resolve(s.repoRoot, 'docs', 'receipts');
     fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, 'preview.json'), `${JSON.stringify(out, null, 2)}\n`, 'utf8');
+    fs.writeFileSync(path.join(dir, `${net}.json`), `${JSON.stringify(out, null, 2)}\n`, 'utf8');
   };
 
   /**
@@ -180,15 +189,17 @@ export default async function runFlow(s: Session): Promise<void> {
    * about the chain and not about what this process believed it had done. Written
    * after every step, so a failure part-way keeps the transactions that landed.
    */
-  const record = (step: string, circuit: string, tx: TxReceipt, effect: string): void => {
+  const record = (step: string, contract: Receipt['contract'], circuit: string, tx: TxReceipt, effect: string): void => {
+    assertOk(tx.status === 'SUCCESS', `${step} did not succeed: ${tx.status}`);
     receipts.push({
       step,
+      contract,
       circuit,
       txHash: tx.txHash,
       txId: tx.txId,
       blockHeight: tx.blockHeight,
       blockTimestamp: new Date(tx.blockTimestamp).toISOString(),
-      status: String(tx.status),
+      status: tx.status,
       effect,
       explorers: explorerLinks(tx.txHash),
     });
@@ -198,23 +209,29 @@ export default async function runFlow(s: Session): Promise<void> {
 
   // midnight-js 5 serves state as bytes tagged with a ledger era; it is decoded
   // here with this package's own runtime, the copy the contract was compiled with.
-  const readLedger = async () => {
-    const read = await providers.publicDataProvider.queryContractState(address);
-    assertOk(read !== null, 'the indexer does not know this contract');
-    return ledger(read.contractState.deserialize({ v9: ContractState }).data);
+  const readState = async (at: string) => {
+    const read = await providers.publicDataProvider.queryContractState(at);
+    assertOk(read !== null, `the indexer does not know contract ${at}`);
+    return read.contractState.deserialize({ v9: ContractState }).data;
   };
+  const readLedger = async () => ledger(await readState(address));
+  const readYen = async () => testYenLedger(await readState(yen.address));
 
   // The salt is read from the ledger rather than remembered, so a joined contract
   // and a fresh one are handled the same way.
-  const instanceSalt = (await readLedger()).instanceSalt;
+  const start = await readLedger();
+  const instanceSalt = start.instanceSalt;
   assertOk(instanceSalt.length === 32 && !instanceSalt.every((b: number) => b === 0), 'the ledger holds no instance salt');
-  record('deploy', 'constructor', s.deployReceipt, `contract live at ${address}; instance salt on the ledger`);
+  record('deploy-inkan', 'inkan', 'constructor', inkan.deployReceipt, `Inkan live at ${address}; instance salt on the ledger`);
+  record('deploy-tjpy', 'tjpy', 'constructor', yen.deployReceipt, `tJPY live at ${yen.address}`);
 
   const sellerSecret = randomBytes32();
   const buyerSecret = randomBytes32();
   const sellerKey = pureCircuits.derivePartyKeyWith(instanceSalt, sellerSecret);
   const buyerKey = pureCircuits.derivePartyKeyWith(instanceSalt, buyerSecret);
   const payoutKey = encodeCoinPublicKey(ctx.provider.getCoinPublicKey());
+  const token = testYenColor(yen.address);
+  const tokenHex = toHex(token);
 
   // Circuits read their openings from private state rather than taking them as
   // arguments, so they are staged before a call and cleared after it.
@@ -234,138 +251,190 @@ export default async function runFlow(s: Session): Promise<void> {
 
   type Called = { public: TxReceipt & { status: unknown } };
 
-  // ---- 1. create an invoice ----------------------------------------------------
-  const terms = sampleTerms(payoutKey);
+  // ---- 1. mint tJPY ------------------------------------------------------------
+  const shieldedOf = async (): Promise<bigint> => {
+    const st = await Rx.firstValueFrom(ctx.wallet.state());
+    return (st.shielded.balances as Record<string, bigint>)[tokenHex] ?? 0n;
+  };
+  const supplyBefore = (await readYen()).supply;
+  const mintAmount = SAMPLE_TOTAL * 2n;
+  logger.info(`minting ${mintAmount} tJPY`);
+  const minted = (await yen.deployed.callTx.mint(mintAmount)) as Called;
+  {
+    const y = await readYen();
+    assertOk(y.supply === supplyBefore + mintAmount, `tJPY supply ${supplyBefore} did not rise by ${mintAmount}`);
+    record('mint', 'tjpy', 'mint', receiptOf(minted.public), `${mintAmount} tJPY minted as a shielded coin; supply ${supplyBefore} -> ${y.supply}`);
+  }
+  // The wallet sees the coin only once it has scanned the block that holds it.
+  await Rx.firstValueFrom(
+    ctx.wallet.state().pipe(
+      Rx.filter((st) => ((st.shielded.balances as Record<string, bigint>)[tokenHex] ?? 0n) >= SAMPLE_TOTAL),
+      Rx.timeout(900_000),
+    ),
+  );
+  logger.info(`the wallet holds ${await shieldedOf()} tJPY, shielded`);
+
+  // ---- 2. create an invoice ----------------------------------------------------
+  const terms = sampleTerms(payoutKey, token);
+  const figures = [terms.amount, terms.taxAmount, terms.totalAmount, terms.dueDate, terms.jctNumber];
   const nonce = randomBytes32();
   const invoiceId = pureCircuits.deriveInvoiceId(sellerKey, nonce);
 
   logger.info('creating a qualified invoice');
+  const issuedBefore = start.invoicesIssued;
   const created = await asParty<Called>(sellerSecret, { terms, nonce }, () =>
-    deployed.callTx.createInvoice(buyerKey, new Uint8Array(32), claimedNow()),
+    deployed().createInvoice(buyerKey, claimedNow()),
   );
   {
     const l = await readLedger();
     assertOk(l.invoiceStatus.member(invoiceId), 'the invoice is not on the ledger');
     assertOk(l.invoiceStatus.lookup(invoiceId) === InvoiceStatus.pending, 'status is not pending');
-    assertOk(l.invoiceCount.lookup(sellerKey) === 1n, 'the seller invoice count did not advance');
-    const frame = { sellerKey, buyerKey, terms };
+    assertOk(l.invoicesIssued === issuedBefore + 1n, 'the issued total did not advance');
     assertOk(
-      toHex(l.invoiceRegistry.lookup(invoiceId)) === toHex(pureCircuits.computeInvoiceHash(frame, nonce)),
+      toHex(l.invoiceRegistry.lookup(invoiceId)) === toHex(pureCircuits.computeInvoiceHash({ sellerKey, buyerKey, terms }, nonce)),
       'the recorded invoice hash is not the one the terms produce',
     );
-    // The claim the product rests on, checked against what the indexer served.
-    const served = publicText([
-      l.invoiceRegistry.lookup(invoiceId),
-      l.invoiceStatus.lookup(invoiceId),
-      l.invoiceParties.lookup(invoiceId),
-      l.invoiceCommitment.lookup(invoiceId),
-      l.invoiceFieldCommitments.lookup(invoiceId),
-      l.invoiceRulesResult.lookup(invoiceId),
-      l.invoiceTaxTag.lookup(invoiceId),
-      l.invoiceJctReg.lookup(invoiceId),
-    ]);
-    for (const figure of [terms.amount, terms.taxAmount, terms.totalAmount, terms.dueDate]) {
-      assertOk(!served.includes(figure.toString()), `a private figure (${figure}) appears in public state`);
-    }
+    assertNoFigure(
+      [
+        l.invoiceRegistry.lookup(invoiceId),
+        l.invoiceStatus.lookup(invoiceId),
+        l.invoiceParties.lookup(invoiceId),
+        l.invoiceCommitment.lookup(invoiceId),
+        l.invoiceFieldCommitments.lookup(invoiceId),
+        l.invoiceRulesResult.lookup(invoiceId),
+        l.invoiceTaxTag.lookup(invoiceId),
+        l.invoiceJctReg.lookup(invoiceId),
+      ],
+      figures,
+      'the served invoice record',
+    );
     record(
       'create',
+      'inkan',
       'createInvoice',
       receiptOf(created.public),
-      `invoice ${toHex(invoiceId).slice(0, 16)}… status pending; 11 field commitments, tax tag and ` +
-        'registration digest recorded; no amount, tax, total or due date in the served state',
+      `invoice ${toHex(invoiceId).slice(0, 16)}… pending: 10% on 10,000 and 8% on 1,234 yen (tax 98.72 rounded down to 98) ` +
+        'accepted in the proof; no amount, tax, total, due date or registration number in the served state',
     );
   }
 
-  // ---- 2. authorise an auditor -------------------------------------------------
-  logger.info('authorising an auditor to see amount and tax');
-  const auditKeyHash = randomBytes32();
-  const scopes = [true, true, false, false, false, false, false, false, false];
-  const audited = await asParty<Called>(sellerSecret, undefined, () =>
-    deployed.callTx.setAuditAuthorization(invoiceId, auditKeyHash, scopes as never, nowSeconds() + 7n * 86_400n, claimedNow()),
+  // ---- 3. a tax auditor, and their check ---------------------------------------
+  const taxFields = ['taxGroups', 'jctNumber'] as const;
+  const taxAuditor = randomBytes32();
+  const expiresAt = nowSeconds() + 7n * 86_400n;
+  logger.info('authorising a tax auditor for the tax breakdown and registration number');
+  const granted = await asParty<Called>(sellerSecret, undefined, () =>
+    deployed().setAuditAuthorization(invoiceId, taxAuditor, scopesFor([...taxFields]) as never, expiresAt, claimedNow()),
   );
   {
     const l = await readLedger();
-    const a = l.auditAuthorization.lookup(invoiceId);
-    assertOk(toHex(a.auditKeyHash) === toHex(auditKeyHash), 'audit key hash mismatch');
-    assertOk(a.scopes[0] === true && a.scopes[1] === true && a.scopes[2] === false, 'scopes mismatch');
+    const key = pureCircuits.deriveAuditGrantKey(invoiceId, taxAuditor);
+    assertOk(l.auditAuthorization.member(key), 'the grant is not on the ledger');
+    const a = l.auditAuthorization.lookup(key);
+    // What the auditor does: check the package against the state the indexer served.
+    const pkg = buildDisclosure({
+      network: net,
+      contract: address,
+      invoiceId: toHex(invoiceId),
+      auditKeyHash: toHex(taxAuditor),
+      expiresAt,
+      terms,
+      nonce,
+      sellerKey,
+      buyerKey,
+      fields: [...taxFields],
+    });
+    const checks = verifyDisclosure(
+      pkg,
+      { fields: l.invoiceFieldCommitments.lookup(invoiceId), taxTag: l.invoiceTaxTag.lookup(invoiceId), jctReg: l.invoiceJctReg.lookup(invoiceId) },
+      a.scopes,
+    );
+    assertOk(checks.length === 2 && checks.every((c) => c.matches && c.authorised), `the tax auditor's check failed: ${JSON.stringify(checks)}`);
+    assertNoFigure(a, figures, 'the served grant');
     record(
-      'audit',
+      'audit-grant',
+      'inkan',
       'setAuditAuthorization',
-      receiptOf(audited.public),
-      'authorization recorded for amount and tax; only the hash of the audit key reaches the chain',
+      receiptOf(granted.public),
+      'tax auditor authorised for the tax breakdown and registration number; their disclosure package verified ' +
+        'against the served commitments (2 of 2 fields match and are authorised)',
     );
   }
 
-  // ---- 3. a second invoice, cancelled ------------------------------------------
-  // Before the payment on purpose: it needs no coin, so it cannot be held up by
-  // the step most likely to need attention.
+  // ---- 4. a second auditor, revoked --------------------------------------------
+  const bankAuditor = randomBytes32();
+  logger.info('authorising a second auditor, then revoking them');
+  const second = await asParty<Called>(sellerSecret, undefined, () =>
+    deployed().setAuditAuthorization(invoiceId, bankAuditor, scopesFor(['amount', 'dueDate']) as never, expiresAt, claimedNow()),
+  );
+  {
+    const l = await readLedger();
+    assertOk(l.auditAuthorization.member(pureCircuits.deriveAuditGrantKey(invoiceId, bankAuditor)), 'the second grant is missing');
+    assertOk(l.auditAuthorization.member(pureCircuits.deriveAuditGrantKey(invoiceId, taxAuditor)), 'the second grant replaced the first');
+    record('audit-grant-2', 'inkan', 'setAuditAuthorization', receiptOf(second.public), 'a second auditor authorised for amount and due date; the first grant is untouched');
+  }
+  const revoked = await asParty<Called>(sellerSecret, undefined, () => deployed().revokeAuditAuthorization(invoiceId, bankAuditor));
+  {
+    const l = await readLedger();
+    assertOk(!l.auditAuthorization.member(pureCircuits.deriveAuditGrantKey(invoiceId, bankAuditor)), 'the revoked grant is still there');
+    assertOk(l.auditAuthorization.member(pureCircuits.deriveAuditGrantKey(invoiceId, taxAuditor)), 'revoking removed the wrong grant');
+    record('audit-revoke', 'inkan', 'revokeAuditAuthorization', receiptOf(revoked.public), 'the second auditor’s grant removed; the tax auditor’s grant remains');
+  }
+
+  // ---- 5. a second invoice, cancelled ------------------------------------------
   logger.info('creating and cancelling a second invoice');
-  const terms2 = sampleTerms(payoutKey);
+  const terms2 = sampleTerms(payoutKey, token);
   const nonce2 = randomBytes32();
   const invoiceId2 = pureCircuits.deriveInvoiceId(sellerKey, nonce2);
-  await asParty<Called>(sellerSecret, { terms: terms2, nonce: nonce2 }, () =>
-    deployed.callTx.createInvoice(buyerKey, new Uint8Array(32), claimedNow()),
-  );
-  const before = (await readLedger()).auditCounter.lookup(sellerKey);
-  const cancelled = await asParty<Called>(sellerSecret, undefined, () => deployed.callTx.cancelInvoice(invoiceId2));
+  await asParty<Called>(sellerSecret, { terms: terms2, nonce: nonce2 }, () => deployed().createInvoice(buyerKey, claimedNow()));
+  const cancelledBefore = (await readLedger()).invoicesCancelled;
+  const cancelled = await asParty<Called>(sellerSecret, undefined, () => deployed().cancelInvoice(invoiceId2));
   {
     const l = await readLedger();
     assertOk(l.invoiceStatus.lookup(invoiceId2) === InvoiceStatus.cancelled, 'status is not cancelled');
-    assertOk(l.auditCounter.lookup(sellerKey) === before - 1n, 'the audit counter did not drop');
-    record('cancel', 'cancelInvoice', receiptOf(cancelled.public), `status pending -> cancelled; seller audit counter ${before} -> ${before - 1n}`);
+    assertOk(l.invoicesCancelled === cancelledBefore + 1n, 'the cancelled total did not advance');
+    record('cancel', 'inkan', 'cancelInvoice', receiptOf(cancelled.public), `second invoice pending -> cancelled; cancelled total ${cancelledBefore} -> ${l.invoicesCancelled}`);
   }
 
-  // ---- 4. pay the first invoice ------------------------------------------------
-  // Settlement moves a SHIELDED coin, and the faucet pays unshielded NIGHT. If the
-  // wallet holds no shielded NIGHT, try to shield some first, and say plainly if
-  // that cannot be done rather than skipping the step quietly.
-  const shieldedNow = async () => nightBalances(await Rx.firstValueFrom(ctx.wallet.state())).shielded;
-  if ((await shieldedNow()) < terms.totalAmount) {
-    logger.info(`shielded NIGHT ${await shieldedNow()} is below the invoice total ${terms.totalAmount}; shielding some`);
-    try {
-      // A transfer to the wallet's own shielded address converts unshielded
-      // NIGHT into a shielded coin it can spend.
-      await transferNight(ctx, ctx, logger, { shielded: terms.totalAmount * 2n, unshielded: 0n });
-      await Rx.firstValueFrom(
-        ctx.wallet.state().pipe(Rx.filter((st) => nightBalances(st).shielded >= terms.totalAmount), Rx.timeout(600_000)),
-      );
-    } catch (error) {
-      payNote = `could not obtain shielded NIGHT: ${error instanceof Error ? error.message : String(error)}`;
-      logger.warn(payNote);
-    }
+  // ---- 6. pay the first invoice in shielded tJPY ---------------------------------
+  logger.info('paying the first invoice with a shielded tJPY coin');
+  const paidBefore = (await readLedger()).invoicesPaid;
+  const settlementSalt = randomBytes32();
+  const payment = { nonce: randomBytes32(), color: token, value: terms.totalAmount };
+  try {
+    const pay = await asParty<Called>(buyerSecret, { terms, nonce, settlementSalt }, () =>
+      deployed().payInvoiceShielded(invoiceId, payment, { bytes: payoutKey }, claimedNow()),
+    );
+    const l = await readLedger();
+    assertOk(l.invoiceStatus.lookup(invoiceId) === InvoiceStatus.paid, 'status is not paid');
+    assertOk(l.invoicesPaid === paidBefore + 1n, 'the paid total did not advance');
+    const anchor = pureCircuits.computePaymentAnchor(invoiceId, terms.totalAmount, settlementSalt);
+    assertOk(l.paymentCommitments.member(anchor), 'the payment anchor is not on the ledger');
+    assertNoFigure([anchor, l.paymentCommitments.lookup(anchor), l.invoiceStatus.lookup(invoiceId)], figures, 'the served settlement');
+    record(
+      'pay',
+      'inkan',
+      'payInvoiceShielded',
+      receiptOf(pay.public),
+      `status pending -> paid; a shielded tJPY coin of the invoice total moved buyer -> contract -> seller in one transaction; ` +
+        'settlement anchor recorded; the amount appears nowhere in served state',
+    );
+  } catch (error) {
+    const reason = `the payment transaction failed: ${error instanceof Error ? error.message : String(error)}`;
+    notRun.push({ step: 'pay', reason });
+    logger.error(reason);
   }
 
-  if ((await shieldedNow()) >= terms.totalAmount) {
-    logger.info('paying: the buyer settles in shielded NIGHT');
-    const settlementSalt = randomBytes32();
-    // The colour is read from the ledger package rather than written as a constant,
-    // so the coin carries exactly the token the contract compares against.
-    const payment = { nonce: randomBytes32(), color: hexToBytes(nativeToken().raw), value: terms.totalAmount };
-    try {
-      const pay = await asParty<Called>(buyerSecret, { terms, nonce, settlementSalt }, () =>
-        deployed.callTx.payInvoiceShielded(invoiceId, payment, { bytes: payoutKey }, claimedNow()),
-      );
-      const l = await readLedger();
-      assertOk(l.invoiceStatus.lookup(invoiceId) === InvoiceStatus.paid, 'status is not paid');
-      const anchor = pureCircuits.computePaymentAnchor(invoiceId, terms.totalAmount, settlementSalt);
-      assertOk(l.paymentCommitments.member(anchor), 'the payment anchor is not on the ledger');
-      assertOk(!publicText(l.paymentCommitments).includes(terms.totalAmount.toString()), 'the paid amount appears in public state');
-      paid = true;
-      record(
-        'pay',
-        'payInvoiceShielded',
-        receiptOf(pay.public),
-        'status pending -> paid; a shielded coin moved buyer -> seller inside the same transaction; ' +
-          'the settlement anchor is recorded and the amount appears nowhere in public state',
-      );
-    } catch (error) {
-      payNote = `the payment transaction failed: ${error instanceof Error ? error.message : String(error)}`;
-      logger.error(payNote);
-    }
-  } else if (payNote === '') {
-    payNote = 'the wallet holds too little shielded NIGHT to settle';
-  }
+  const end = await readLedger();
+  writeReceipts({
+    invoicesIssued: end.invoicesIssued.toString(),
+    invoicesPaid: end.invoicesPaid.toString(),
+    invoicesCancelled: end.invoicesCancelled.toString(),
+    tjpySupply: (await readYen()).supply.toString(),
+  });
+  logger.info(`wrote docs/receipts/${net}.json with ${receipts.length} transactions${notRun.length === 0 ? '' : ` (${notRun.length} step not run)`}`);
 
-  writeReceipts();
-  logger.info(`wrote docs/receipts/preview.json with ${receipts.length} transactions${paid ? '' : ' (the payment step did not run)'}`);
+  function deployed() {
+    return inkan.deployed.callTx;
+  }
 }
