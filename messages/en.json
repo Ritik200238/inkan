@@ -20,7 +20,8 @@
     "wallet_connecting": "Connecting…",
     "wallet_connected": "Connected, locked",
     "wallet_unlocking": "Unlocking…",
-    "wallet_ready": "Ready"
+    "wallet_ready": "Ready",
+    "try": "Try it"
   },
   "errors": {
     "failedToLoadInvoice": "Failed to load invoice details.",
@@ -51,7 +52,8 @@
       "account": "Account",
       "create": "New invoice",
       "invoice": "Invoice",
-      "verify": "Verify"
+      "verify": "Verify",
+      "try": "Try it without a wallet"
     },
     "account": {
       "noContractTitle": "No contract configured",
@@ -295,6 +297,69 @@
       "proof3Pending": "The Preview deployment address appears here once the contract is deployed.",
       "footer": "Inkan is open source under Apache-2.0. Midnight Preview is a test network: tJPY and tNIGHT have no value.",
       "source": "Source on GitHub"
+    },
+    "try": {
+      "title": "Try it without a wallet",
+      "honesty": "This page runs Inkan’s compiled contract in your browser, against a ledger that exists only in this tab. Every rule below is the contract’s own, and a refusal is the contract’s own message. What it leaves out is the network: no proof is built, nothing is sent to Midnight, and the coins are made up. To do this for real on Midnight Preview, connect Lace on the account page.",
+      "loading": "Loading the contract…",
+      "reset": "Start over",
+      "pathTitle": "The honest path",
+      "pathBody": "A seller invoices a buyer for ¥10,000 at 10% and ¥1,234 at 8%. The 8% tax is ¥98.72, rounded down to ¥98.",
+      "stepIssue": "1. Seller issues the invoice",
+      "stepGrant": "2. Seller authorises a tax auditor for the tax breakdown and registration number",
+      "stepPay": "3. Buyer pays ¥12,332 in a shielded coin",
+      "stepRevoke": "4. Seller revokes the auditor",
+      "run": "Run",
+      "done": "Done",
+      "refused": "Refused: {message}",
+      "publicTitle": "What the chain holds",
+      "publicBody": "Anyone can read this. It is everything the ledger has about the invoice.",
+      "privateTitle": "What only the two parties hold",
+      "privateBody": "This never leaves their browsers. The ledger holds commitments to it.",
+      "auditorTitle": "What the auditor can check",
+      "auditorBody": "The seller hands the auditor the tax breakdown, the registration number, and, to show what happens, the amount, which was not granted. Each is recomputed and compared with the ledger.",
+      "colField": "Field",
+      "colMatches": "Matches the chain",
+      "colGranted": "Granted on the chain",
+      "yes": "yes",
+      "no": "no",
+      "cheatTitle": "Try to cheat",
+      "cheatBody": "Each attempt runs in a fresh ledger of its own. The contract must refuse every one.",
+      "tryIt": "Try",
+      "accepted": "Accepted. This is a bug; please report it.",
+      "field": {
+        "invoiceId": "Invoice id",
+        "status": "Status",
+        "sellerKey": "Seller key",
+        "buyerKey": "Buyer key",
+        "invoiceHash": "Invoice hash",
+        "commitmentRoot": "Commitment root",
+        "taxTag": "Tax tag",
+        "registrationDigest": "Registration digest",
+        "invoicesIssued": "Issued (all sellers)",
+        "invoicesPaid": "Paid (all sellers)",
+        "invoicesCancelled": "Cancelled (all sellers)",
+        "amount": "Net",
+        "taxAmount": "Tax",
+        "totalAmount": "Total",
+        "dueDate": "Due date",
+        "groups": "Tax by rate",
+        "jctNumber": "Registration number"
+      },
+      "attempt": {
+        "rate37": "Issue a “qualified” invoice taxed at 37%",
+        "taxOffByTwo": "State the 8% tax as ¥97 instead of ¥98.72",
+        "taxIntoNet": "Move ¥500 of tax into the net column, keeping the total",
+        "payShort": "Pay one yen short",
+        "payNight": "Pay in NIGHT instead of the invoice’s token",
+        "redirect": "Pay, but send the coin to another address",
+        "strangerPays": "Pay from someone who is not the buyer",
+        "lieAboutTerms": "Pay ¥1,000 less, claiming the invoice said so",
+        "payTwice": "Pay an invoice that is already paid",
+        "buyerCancels": "Cancel the invoice as the buyer",
+        "cancelPaid": "Cancel an invoice after it was paid",
+        "strangerGrants": "Authorise an auditor as someone who is not the seller"
+      }
     }
   }
 }

@@ -26,6 +26,7 @@ const pageTitleKeys: Record<string, PageTitleKeys> = {
   '/dashboard': { titleKey: 'midnight.titles.account' },
   '/invoices/create': { titleKey: 'midnight.titles.create' },
   '/verify': { titleKey: 'midnight.titles.verify' },
+  '/try': { titleKey: 'midnight.titles.try' },
   '/docs': { titleKey: 'nav.documentation' },
 };
 

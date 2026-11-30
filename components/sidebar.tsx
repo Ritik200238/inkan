@@ -5,7 +5,7 @@ import Image from 'next/image';
 import { Link, usePathname } from '@/i18n/navigation';
 import { cn } from '@/lib/utils';
 import { useTranslations } from 'next-intl';
-import { LayoutDashboard, FilePlus, ShieldCheck, BookOpen, X } from 'lucide-react';
+import { LayoutDashboard, FilePlus, ShieldCheck, BookOpen, FlaskConical, X } from 'lucide-react';
 import { useSidebar } from '@/components/sidebar-context';
 import { useMidnight } from '@/components/midnight/midnight-provider';
 import { MIDNIGHT } from '@/lib/midnight/config';
@@ -16,6 +16,7 @@ const navItems = [
   { titleKey: 'dashboard' as const, href: '/dashboard', icon: LayoutDashboard },
   { titleKey: 'createInvoice' as const, href: '/invoices/create', icon: FilePlus },
   { titleKey: 'verify' as const, href: '/verify', icon: ShieldCheck },
+  { titleKey: 'try' as const, href: '/try', icon: FlaskConical },
   { titleKey: 'documentation' as const, href: '/docs', icon: BookOpen },
 ];
 

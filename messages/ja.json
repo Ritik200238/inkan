@@ -20,7 +20,8 @@
     "wallet_connecting": "接続中…",
     "wallet_connected": "接続済み・ロック中",
     "wallet_unlocking": "ロック解除中…",
-    "wallet_ready": "利用可能"
+    "wallet_ready": "利用可能",
+    "try": "試してみる"
   },
   "errors": {
     "failedToLoadInvoice": "請求書の詳細の読み込みに失敗しました。",
@@ -51,7 +52,8 @@
       "account": "アカウント",
       "create": "請求書の作成",
       "invoice": "請求書",
-      "verify": "検証"
+      "verify": "検証",
+      "try": "ウォレットなしで試す"
     },
     "account": {
       "noContractTitle": "コントラクトが設定されていません",
@@ -295,6 +297,69 @@
       "proof3Pending": "コントラクトのデプロイ後、ここに Preview のアドレスが表示されます。",
       "footer": "Inkan は Apache-2.0 のオープンソースです。Midnight Preview はテストネットワークで、tJPY と tNIGHT に価値はありません。",
       "source": "GitHub のソース"
+    },
+    "try": {
+      "title": "ウォレットなしで試す",
+      "honesty": "このページは、Inkan のコンパイル済みコントラクトをブラウザ内で実行します。台帳はこのタブの中だけに存在します。以下のルールはすべてコントラクト自身のもので、拒否メッセージもコントラクト自身のものです。省いているのはネットワークです。証明は作らず、Midnight には何も送らず、コインも架空のものです。Midnight Preview で実際に行うには、アカウントページで Lace を接続してください。",
+      "loading": "コントラクトを読み込んでいます…",
+      "reset": "最初から",
+      "pathTitle": "正しい流れ",
+      "pathBody": "売り手が買い手に、10%対象 ¥10,000 と 8%対象 ¥1,234 の請求書を発行します。8%の税額は ¥98.72 で、切り捨てて ¥98 です。",
+      "stepIssue": "1. 売り手が請求書を発行する",
+      "stepGrant": "2. 売り手が税務監査人に、税率ごとの内訳と登録番号の閲覧を許可する",
+      "stepPay": "3. 買い手がシールドコインで ¥12,332 を支払う",
+      "stepRevoke": "4. 売り手が監査人の許可を取り消す",
+      "run": "実行",
+      "done": "完了",
+      "refused": "拒否：{message}",
+      "publicTitle": "チェーンが持っているもの",
+      "publicBody": "誰でも読めます。台帳がこの請求書について持っているのはこれだけです。",
+      "privateTitle": "当事者二人だけが持っているもの",
+      "privateBody": "これは二人のブラウザから出ません。台帳が持つのはこれへのコミットメントです。",
+      "auditorTitle": "監査人が確認できること",
+      "auditorBody": "売り手は監査人に、税率ごとの内訳、登録番号、そして比較のために許可していない金額を渡します。それぞれを再計算し、台帳と照合します。",
+      "colField": "項目",
+      "colMatches": "チェーンと一致",
+      "colGranted": "チェーン上で許可済み",
+      "yes": "はい",
+      "no": "いいえ",
+      "cheatTitle": "不正を試す",
+      "cheatBody": "各試行はそれぞれ新しい台帳で実行されます。コントラクトはすべて拒否しなければなりません。",
+      "tryIt": "試す",
+      "accepted": "受け付けられました。これは不具合です。報告してください。",
+      "field": {
+        "invoiceId": "請求書ID",
+        "status": "状態",
+        "sellerKey": "売り手の鍵",
+        "buyerKey": "買い手の鍵",
+        "invoiceHash": "請求書ハッシュ",
+        "commitmentRoot": "コミットメントルート",
+        "taxTag": "税タグ",
+        "registrationDigest": "登録番号ダイジェスト",
+        "invoicesIssued": "発行数（全売り手）",
+        "invoicesPaid": "支払済み（全売り手）",
+        "invoicesCancelled": "取消（全売り手）",
+        "amount": "税抜",
+        "taxAmount": "税額",
+        "totalAmount": "合計",
+        "dueDate": "支払期日",
+        "groups": "税率ごとの税額",
+        "jctNumber": "登録番号"
+      },
+      "attempt": {
+        "rate37": "税率37%の「適格」請求書を発行する",
+        "taxOffByTwo": "8%の税額 ¥98.72 を ¥97 と記載する",
+        "taxIntoNet": "合計はそのままに、税額 ¥500 を税抜金額に移す",
+        "payShort": "1円少なく支払う",
+        "payNight": "請求書のトークンではなく NIGHT で支払う",
+        "redirect": "支払うが、コインを別のアドレスに送る",
+        "strangerPays": "買い手以外の人が支払う",
+        "lieAboutTerms": "請求書の金額だと偽って ¥1,000 少なく支払う",
+        "payTwice": "支払済みの請求書をもう一度支払う",
+        "buyerCancels": "買い手が請求書を取り消す",
+        "cancelPaid": "支払済みの請求書を取り消す",
+        "strangerGrants": "売り手以外の人が監査人に許可を与える"
+      }
     }
   }
 }
